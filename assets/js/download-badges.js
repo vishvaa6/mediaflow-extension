@@ -1,8 +1,10 @@
 import {videoKey,recognizedVideoPage} from './video-details.js';
 import {xPost,isXPage} from './x-media.js';
+import {isSocialPage,socialPost} from './social-media.js';
 import {cardOwner} from './profile-scanner.js';
 import {icon} from './icons.js';
 import {visibleXPlayers} from './x-viewport.js';
+import {visibleSocialPlayers} from './social-viewport.js';
 import {affectsPage} from './extension-mutations.js';
 
 export {recognizedVideoPage};
@@ -27,10 +29,14 @@ export async function installDownloadBadges(){
       const owner=player.element.matches('video')?player.element.parentElement:player.element;
       if(owner)targets.set(owner,{pageUrl:player.pageUrl,key:videoKey(player.pageUrl)});
     }
+    for(const player of isSocialPage(location.href)?visibleSocialPlayers():[]){
+      const owner=player.overlayHost || (player.element.matches('video')?player.element.parentElement:player.element);
+      if(owner)targets.set(owner,{pageUrl:player.pageUrl,key:videoKey(player.pageUrl)});
+    }
     const cards=new Map();
     for(const link of document.querySelectorAll('a[href]')){
       const url=link.href;if(!recognizedVideoPage(url))continue;
-      if(xPost(url))continue;
+      if(xPost(url) || socialPost(url))continue;
       // A thumbnail and its title can have different nested data-video-id
       // attributes. Prefer their shared visual card over those inner nodes.
       const card=link.closest('.videoBox,.pcVideoListItem,.thumb-block,.thumb-list__item,.videoUList > li,.video-card,.video-item') || cardOwner(link);

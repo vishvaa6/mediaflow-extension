@@ -2,6 +2,7 @@ import {errorData} from './network.js';
 import {downloadedRecord} from './video-details.js';
 import {isXPage} from './x-media.js';
 import {isMissavPage} from './missav-media.js';
+import {isSocialPage, socialPlatform} from './social-media.js';
 
 export const sameExtension = sender => !sender?.id || sender.id === chrome.runtime.id;
 
@@ -159,10 +160,11 @@ export function buildQueueRoutes({
         ? await Promise.resolve().then(() => chrome.tabs.get(tabId)).catch(() => null)
         : null;
       const pageUrl = tab?.url || message.pageUrl || sender?.tab?.url || '';
+      const socialSite = isSocialPage(pageUrl) ? socialPlatform(pageUrl) : '';
       return {
         videoInfos: Number.isInteger(tabId) ? discovery.snapshot(tabId, pageUrl) : [],
         pageUrl,
-        ...(isXPage(pageUrl) ? {site: 'x'} : isMissavPage(pageUrl) ? {site: 'missav'} : {})
+        ...(isXPage(pageUrl) ? {site: 'x'} : isMissavPage(pageUrl) ? {site: 'missav'} : socialSite ? {site: socialSite} : {})
       };
     },
     'media-player-sources': {

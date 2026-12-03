@@ -7,6 +7,7 @@ import {recognizedVideoPage} from './video-details.js';
 import {is91PornPage,is91PornWatchPage,find91PornPlayer} from './porn91-media.js';
 import {isXPage} from './x-media.js';
 import {isMissavPage} from './missav-media.js';
+import {isSocialPage} from './social-media.js';
 import {isSupportedPlayerHost,normalizeSiteHost} from './top-sites-registry.js';
 
 const videoPath=/\.(?:mp4|webm|m3u8)\/?(?:[?#]|$)/i;
@@ -77,7 +78,7 @@ function embeddedWatchPlayer(url,win=globalThis.window,doc=globalThis.document){
 function matchesGenericPlayer(url=globalThis.location?.href || ''){
   if(!url)return false;
   try{if(!/^https?:$/.test(new URL(url).protocol))return false;}catch{return false;}
-  return !isXPage(url) && !isMissavPage(url) && !embeddedWatchPlayer(url);
+  return !isXPage(url) && !isMissavPage(url) && !isSocialPage(url) && !embeddedWatchPlayer(url);
 }
 
 export function isThumbnailPreviewVideo(video,pageUrl=''){

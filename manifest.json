@@ -45,6 +45,26 @@
     {
       "run_at": "document_start",
       "matches": [
+        "https://*.instagram.com/*",
+        "https://*.facebook.com/*",
+        "https://fb.watch/*",
+        "https://*.threads.net/*",
+        "https://*.threads.com/*",
+        "https://*.tiktok.com/*",
+        "https://*.reddit.com/*",
+        "https://redd.it/*",
+        "https://bsky.app/*",
+        "https://*.bsky.app/*",
+        "https://*.pinterest.com/*",
+        "https://pin.it/*",
+        "https://*.linkedin.com/*"
+      ],
+      "js": ["src/pages/socialMain/index.js"],
+      "world": "MAIN"
+    },
+    {
+      "run_at": "document_start",
+      "matches": [
         "http://*/*",
         "https://*/*",
         "<all_urls>"

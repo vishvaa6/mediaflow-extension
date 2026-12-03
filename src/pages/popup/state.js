@@ -2,11 +2,14 @@ import {createDownloadedLookup, sortQualities, profileKey, videoKey} from '../..
 import {selectionView, changeSelection, rangeHint} from '../../../assets/js/profile-selection.js';
 import {isXPage} from '../../../assets/js/x-media.js';
 import {isMissavPage} from '../../../assets/js/missav-media.js';
+import {isSocialPage, isViewportManagedSite, socialPlatform} from '../../../assets/js/social-media.js';
 import {icon} from '../../../assets/js/icons.js';
 import {batchProgress} from '../../../assets/js/batch-progress.js';
 import {escapeHtml, taskStatusLabel, taskProgressNumsHtml} from './format.js';
 
-export const isManagedPage = value => isXPage(value) || isMissavPage(value);
+export const isManagedPage = value => isXPage(value) || isMissavPage(value) || isSocialPage(value);
+const matchesManagedSite = (site, pageUrl) =>
+  site === 'x' ? isXPage(pageUrl) : site === 'missav' ? isMissavPage(pageUrl) : Boolean(site && socialPlatform(pageUrl) === site);
 
 export const queuePageSize = 30;
 export const pendingTaskActions = new Set();
@@ -109,7 +112,7 @@ export function mergeDetectedVideos(videos, fromSite = false, renderChanges = tr
     } : video);
   }
   const values = [...map.values()];
-  const next = values.some(video => video.site === 'x' || video.site === 'missav')
+  const next = values.some(video => isViewportManagedSite(video.site))
     ? [...new Set(values.map(video => video.pageUrl))].flatMap(pageUrl => sortQualities(values.filter(video => video.pageUrl === pageUrl)))
     : sortQualities(values);
   if (JSON.stringify(next) !== JSON.stringify(state.detectedVideos)) {
@@ -119,8 +122,8 @@ export function mergeDetectedVideos(videos, fromSite = false, renderChanges = tr
 }
 
 export function applyDetectionSnapshot(result) {
-  if (result?.site === 'x' || result?.site === 'missav') {
-    if (result.site === 'x' ? !isXPage(result.pageUrl) : !isMissavPage(result.pageUrl)) return;
+  if (isViewportManagedSite(result?.site)) {
+    if (!matchesManagedSite(result.site, result.pageUrl)) return;
     const before = JSON.stringify([
       state.activePageUrl,
       state.activePageTitle,
@@ -171,7 +174,7 @@ export async function refreshMediaDetection(force = false) {
   chrome.tabs.sendMessage(state.activeBrowserTabId, {command: 'get_generic_video_info', refresh: force}, result => {
     if (request !== detectionRequest) return;
     if (!chrome.runtime.lastError) {
-      receivedSiteSnapshot = result?.site === 'x' || result?.site === 'missav';
+      receivedSiteSnapshot = isViewportManagedSite(result?.site);
       applyDetectionSnapshot(result);
     }
   });
@@ -181,7 +184,7 @@ export async function refreshMediaDetection(force = false) {
       tabId: state.activeBrowserTabId,
       pageUrl: state.activePageUrl
     });
-    if (request !== detectionRequest || receivedSiteSnapshot || (result?.site === 'x' || result?.site === 'missav') && result.pageUrl !== state.activePageUrl) {
+    if (request !== detectionRequest || receivedSiteSnapshot || isViewportManagedSite(result?.site) && result.pageUrl !== state.activePageUrl) {
       return;
     }
     applyDetectionSnapshot(result);

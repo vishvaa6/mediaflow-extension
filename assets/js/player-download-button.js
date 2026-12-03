@@ -248,7 +248,7 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
       }
       let anchor=entry.toolbarAnchor?.isConnected ? entry.toolbarAnchor : null;
       if(anchor && !record.toolbarAnchor && (record.pill.matches(':hover,:focus-within') || record.menu.matches(':popover-open')))anchor=null;
-      record.pill.toggleAttribute('data-player-fallback',Boolean((entry.overlayHost || entry.watchPage || entry.pageButton) && !anchor));
+      record.pill.toggleAttribute('data-player-fallback',Boolean(((!pageScoped && entry.overlayHost) || entry.watchPage || entry.pageButton) && !anchor));
       record.pill.toggleAttribute('data-page-download',Boolean(entry.pageButton));
       record.message.toggleAttribute('data-page-download',Boolean(entry.pageButton));
       if(record.toolbarAnchor!==anchor){

@@ -1,4 +1,5 @@
 import {videoKey} from '../../../assets/js/video-details.js';
+import {isViewportManagedSite} from '../../../assets/js/social-media.js';
 import {mediaHeaders} from '../../../assets/js/media-headers.js';
 import {settingsStorage} from '../../../assets/js/storage.js';
 import {
@@ -78,7 +79,7 @@ function enqueueDetectedVideo(btn) {
   const video = state.detectedVideos[idx];
   if (!video) return;
 
-  const title = (video.site === 'x' || video.site === 'missav') && (!state.customFilename || state.customFilename === state.activePageTitle)
+  const title = isViewportManagedSite(video.site) && (!state.customFilename || state.customFilename === state.activePageTitle)
     ? video.title || state.activePageTitle || 'video'
     : state.customFilename || video.title || state.activePageTitle || 'video';
   const cleanTitle = cleanFileName(title, state.useChannelFolder);

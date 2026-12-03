@@ -7,6 +7,7 @@ import {mediaHeaders} from './media-headers.js';
 import {createMediaDiscovery} from './media-discovery.js';
 import {installNetworkStreamObserver} from './network-stream-observer.js';
 import {isXPage} from './x-media.js';
+import {socialPlatform} from './social-media.js';
 import {OffscreenDownload} from './offscreen-client.js';
 import {networkError, transientError, retryDelay, restoreError} from './network.js';
 import {needsSourceRefresh} from './source-refresh.js';
@@ -21,7 +22,18 @@ import {installMessageRouter, buildQueueRoutes} from './message-router.js';
 
 const isActiveStatus = status => status === 'downloading' || status === 'retrying';
 const CLEAR_RETRY = {retryAt: undefined, retryAttempt: undefined, retryMax: undefined, retryError: undefined};
-const SOURCE_REFRESH_RE = /open the original video page|open the post on x|open missav|474|expired/i;
+const SOURCE_REFRESH_RE = /open the original video page|open the post|open missav|474|expired/i;
+async function fetchPageHtml(pageUrl, fetchFn) {
+  if (isXPage(pageUrl) || socialPlatform(pageUrl) === 'bsky') return '';
+  try {
+    return await fetchFn(pageUrl, {Referer: pageUrl});
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    const site = socialPlatform(pageUrl);
+    if (site === 'instagram' || site === 'reddit') return '';
+    throw error;
+  }
+}
 const isSourceRefreshError = error => Boolean(error?.needsSourceRefresh || needsSourceRefresh(error) || SOURCE_REFRESH_RE.test(error?.message || ''));
 const needsMp4Rebuild = task => task.format === 'm3u8' && task.outputFormat === 'mp4' && task.outputExtension === 'mp4' && task.outputConverterVersion !== MP4_CONVERTER_VERSION;
 
@@ -231,14 +243,15 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       }
       if (!fresh.url) {
         const fetchForTask = (url, headers) => fetchText(url, headers, entry.controller.signal);
-        const media = await resolveMedia(await fetchForTask(fresh.pageUrl, {Referer: fresh.pageUrl}), fresh.pageUrl, fresh.quality, fetchForTask, {preferMp4: fresh.outputFormat === 'mp4'});
+        const html = await fetchPageHtml(fresh.pageUrl, fetchForTask);
+        const media = await resolveMedia(html, fresh.pageUrl, fresh.quality, fetchForTask, {preferMp4: fresh.outputFormat === 'mp4'});
         entry.controller.signal.throwIfAborted();
         if (downloadedRecord((await historyStorage.get()).records || [], fresh.pageUrl, media.url)) { active.delete(task.id); await queueStorage.removeTask(task.id); schedule(); return; }
         Object.assign(fresh, media); entry.kind = media.format === 'm3u8' ? 'm3u8' : 'mp4'; await patch(fresh.id, media);
       }
       const resolveSource = fresh.pageUrl ? async signal => {
         const fetchFresh = (url, headers) => fetchText(url, headers, signal);
-        const html = isXPage(fresh.pageUrl) ? '' : await fetchFresh(fresh.pageUrl, {Referer: fresh.pageUrl});
+        const html = await fetchPageHtml(fresh.pageUrl, fetchFresh);
         const media = await resolveMedia(html, fresh.pageUrl, fresh.quality, fetchFresh, {format: kind === 'm3u8' ? 'm3u8' : fresh.format || 'mp4', strictQuality: true});
         return {...media, headers: mediaHeaders(media.headers || fresh.headers, fresh.pageUrl)};
       } : undefined;

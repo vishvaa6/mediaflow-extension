@@ -2,6 +2,8 @@
 <script type="module">
 import {resolveMedia} from './media-resolver.js';
 import {parsePlaylist,chooseVariant} from './hls-playlist.js';
+import {isXPage} from './x-media.js';
+import {socialPlatform} from './social-media.js';
 
 function fetchResource(url,headers={}) {
   const result=JSON.parse(MediaFlowNative.fetchText(url,JSON.stringify(headers)));
@@ -9,6 +11,15 @@ function fetchResource(url,headers={}) {
   return result;
 }
 function fetchText(url,headers={}) { return fetchResource(url,headers).text; }
+function fetchInitialHtml(pageUrl) {
+  const site=socialPlatform(pageUrl);
+  if(isXPage(pageUrl) || site==='bsky')return '';
+  try { return fetchText(pageUrl,{Referer:pageUrl}); }
+  catch(error) {
+    if(site==='instagram' || site==='reddit')return '';
+    throw error;
+  }
+}
 window.resolveSharedLink=async value=>{
   try {
     const page=new URL(value);
@@ -16,7 +27,7 @@ window.resolveSharedLink=async value=>{
     const direct=page.pathname.match(/\.(mp4|webm|m3u8)$/i)?.[1]?.toLowerCase();
     const headers={Referer:page.href,Origin:page.origin};
     let media=direct ? {url:page.href,format:direct,quality:'Auto',title:'Video',headers} :
-      await resolveMedia(/^(?:www\.|m\.|mobile\.)?(?:x|twitter)\.com$/i.test(page.hostname)?'':fetchText(page.href,{Referer:page.href}),page.href,'best',fetchText,{preferMp4:true});
+      await resolveMedia(fetchInitialHtml(page.href),page.href,'best',fetchText,{preferMp4:true});
     media.headers={...headers,...(media.headers || {})};
     if(media.format==='m3u8') {
       let url=media.url,playlist;

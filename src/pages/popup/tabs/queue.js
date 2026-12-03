@@ -1,6 +1,7 @@
 import {icon} from '../../../../assets/js/icons.js';
 import {isXPage} from '../../../../assets/js/x-media.js';
 import {isMissavPage} from '../../../../assets/js/missav-media.js';
+import {isViewportManagedSite, socialPlatform, socialPlatformLabel} from '../../../../assets/js/social-media.js';
 import {
   state,
   queuePageSize,
@@ -108,14 +109,25 @@ function renderTaskCard(task) {
 }
 
 function renderDetectedView(queuedUrls) {
+  const socialSite = socialPlatform(state.activePageUrl);
+  const socialLabel = socialSite ? socialPlatformLabel(socialSite) : '';
+  const sectionTitle = isXPage(state.activePageUrl)
+    ? 'Visible X videos'
+    : isMissavPage(state.activePageUrl)
+      ? 'Visible MissAV videos'
+      : socialLabel
+        ? `Visible ${socialLabel} videos`
+        : 'Detected video';
+
   return `
     ${isXPage(state.activePageUrl) && !state.detectedVideos.length ? '<p class="profile-scan-status">Scroll a video into view on X. Visible videos are detected automatically.</p>' : ''}
     ${isMissavPage(state.activePageUrl) && !state.detectedVideos.length ? '<p class="profile-scan-status">Visible MissAV videos are detected automatically. Scroll a video card or the player into view.</p>' : ''}
+    ${socialLabel && !state.detectedVideos.length ? `<p class="profile-scan-status">Scroll a video into view on ${escapeHtml(socialLabel)}. Visible videos are detected automatically.</p>` : ''}
     ${state.detectionStatus ? `<p class="profile-scan-status" role="status">${escapeHtml(state.detectionStatus)}</p>` : ''}
     ${state.detectionError ? `<p class="profile-scan-status" role="status">${escapeHtml(state.detectionError)}</p>` : ''}
     ${state.detectedVideos.length ? `
       <div class="video-detected-box">
-        <div class="section-header-row"><div class="section-title">${icon('video')} ${isXPage(state.activePageUrl) ? 'Visible X videos' : isMissavPage(state.activePageUrl) ? 'Visible MissAV videos' : 'Detected video'}</div><span class="section-caption">${state.detectedVideos.length} quality options</span></div>
+        <div class="section-header-row"><div class="section-title">${icon('video')} ${escapeHtml(sectionTitle)}</div><span class="section-caption">${state.detectedVideos.length} quality options</span></div>
         <div class="detected-media-summary">
         ${state.showThumbnails ? `<div class="current-video-thumbnail">${thumbnailHtml(currentVideoThumbnail(), 'current-thumbnail-img')}</div>` : ''}
         <div class="detected-media-copy">${downloadedLabel(state.detectedVideos[0]?.pageUrl || state.activePageUrl, state.detectedVideos[0]?.videoUrl)}
@@ -133,7 +145,7 @@ function renderDetectedView(queuedUrls) {
             const isAlreadyQueued = queuedUrls.has(video.videoUrl);
             const qualDisplay = Array.isArray(video.quality) ? video.quality[0] : (video.quality || 'Auto');
             const fmtDisplay = normalizeFormat(video.format, video.videoUrl);
-            const heading = (video.site === 'x' || video.site === 'missav') && (!idx || state.detectedVideos[idx - 1].pageUrl !== video.pageUrl)
+            const heading = isViewportManagedSite(video.site) && (!idx || state.detectedVideos[idx - 1].pageUrl !== video.pageUrl)
               ? `<div class="x-video-heading" data-video-page="${escapeHtml(video.pageUrl)}" ${video.site === 'x' ? `data-x-video-page="${escapeHtml(video.pageUrl)}"` : ''}><span title="${escapeHtml(video.title)}">${escapeHtml(video.title || 'Video')}</span>${downloadedLabel(video.pageUrl, video.videoUrl)}</div>`
               : '';
 

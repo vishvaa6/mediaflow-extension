@@ -3,6 +3,7 @@ import {mediaHeaders} from './media-headers.js';
 import {getVideoMetadata} from './video-details.js';
 import {xDetector} from './x-detection.js';
 import {missavDetector} from './missav-detection.js';
+import {socialDetector} from './social-detection.js';
 import {genericPlayerDetector} from './generic-player-detection.js';
 import {notifyIfContextInvalid} from './extension-context.js';
 import {is91PornPage,is91PornWatchPage,find91PornPlayer} from './porn91-media.js';
@@ -71,7 +72,8 @@ export const documentDetector=createDetector({
 
 export const SITE_DETECTORS=Object.freeze([
   createDetector(xDetector),
-  createDetector(missavDetector)
+  createDetector(missavDetector),
+  createDetector(socialDetector)
 ]);
 
 export const DETECTORS=Object.freeze([

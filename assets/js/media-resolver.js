@@ -1,6 +1,7 @@
 import {extractMedia,decodeMediaText as decode,mediaHeight} from './media-extraction.js';
 import {siteDefinitions} from './site-media.js';
 import {expandXPlaylist} from './x-media.js';
+import {isSocialPage,socialPlatform,expandSocialPlaylist} from './social-media.js';
 import {parsePlaylist} from './hls-playlist.js';
 import {is91PornWatchPage,extract91PornPlayerMarkup} from './porn91-media.js';
 export {extractMedia} from './media-extraction.js';
@@ -48,7 +49,8 @@ export function chooseDefinition(definitions, preference,{preferMp4=false}={}) {
 }
 export async function collectMediaSources(html,pageUrl,fetchText,requiredFormat) {
   const is91Watch=is91PornWatchPage(pageUrl);
-  const media = extractMedia(is91Watch ? extract91PornPlayerMarkup(html) : html), definitions = [];
+  const isSocial=isSocialPage(pageUrl);
+  const media = isSocial ? {definitions:[],title:''} : extractMedia(is91Watch ? extract91PornPlayerMarkup(html) : html), definitions = [];
   const addDefinition = item => {
     const q = height(item);
     const existing = definitions.find(def => def.videoUrl === item.videoUrl && def.format === item.format && (height(def) === q || !height(def) || !q));
@@ -90,6 +92,10 @@ export async function resolveMedia(html,pageUrl,preference,fetchText,{format:req
       try {
         if (definition.site === 'x') {
           expanded.push(...await expandXPlaylist(definition,fetchText));
+          continue;
+        }
+        if (socialPlatform(definition.pageUrl || pageUrl)) {
+          expanded.push(...await expandSocialPlaylist(definition,fetchText));
           continue;
         }
         const variants = playlistVariants(await fetchText(definition.videoUrl,definition.headers || {Referer:pageUrl}),definition.videoUrl);

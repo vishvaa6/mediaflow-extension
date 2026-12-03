@@ -1,6 +1,7 @@
 import {xPost,isXPage} from './x-media.js';
 import {missavVideoPage,isMissavPage} from './missav-media.js';
 import {is91PornWatchPage,is91PornPage} from './porn91-media.js';
+import {socialPost,socialVideoKey,isSocialPage} from './social-media.js';
 import {
   normalizeSiteHost,
   isSupportedPlayerHost,
@@ -27,8 +28,8 @@ export function recognizedVideoPage(value){
   try{
     const url=new URL(value);
     if(!/^https?:$/.test(url.protocol))return false;
-    if(is91PornWatchPage(value) || !!missavVideoPage(value) || !!xPost(value) || isRecognizedSiteWatchPage(value))return true;
-    if(is91PornPage(value) || isMissavPage(value) || isXPage(value) || isSupportedPlayerHost(url.hostname))return false;
+    if(is91PornWatchPage(value) || !!missavVideoPage(value) || !!xPost(value) || !!socialPost(value) || isRecognizedSiteWatchPage(value))return true;
+    if(is91PornPage(value) || isMissavPage(value) || isXPage(value) || isSocialPage(value) || isSupportedPlayerHost(url.hostname))return false;
     if(isListingOrNonWatchPath(url.pathname))return false;
     return /view_video\.php/.test(url.pathname) && url.searchParams.has('viewkey') || /^\/(?:[a-z]{2}(?:-[a-z]{2})?\/)?(?:video[.\d]|videos?\/|v\/)/i.test(url.pathname);
   }catch{return false;}
@@ -42,6 +43,8 @@ export function videoKey(value) {
     if(post)return `x:${post.id}:video:${post.index}`;
     const missav=missavVideoPage(value);
     if(missav)return 'missav:'+new URL(missav).pathname.split('/').pop().toLowerCase();
+    const social=socialVideoKey(value);
+    if(social)return social;
     const normalizedHost = normalizeSiteHost(url.hostname);
     const host = CANONICAL_KEY_HOST[normalizedHost] || normalizedHost;
     const viewkey = url.searchParams.get('viewkey');

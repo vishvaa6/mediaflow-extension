@@ -8,6 +8,7 @@ import {
 import {tagAttribute} from './kvs-media.js';
 import {isXPage, fetchXMedia} from './x-media.js';
 import {isMissavPage, extractMissavDefinitions} from './missav-media.js';
+import {isSocialPage, socialPlatform, extractSocialMediaFromHtml, fetchSocialMedia} from './social-media.js';
 import {normalizeSiteHost, isTopVideoSite} from './top-sites-registry.js';
 
 const TXXX_CHAR_MAP = {
@@ -223,6 +224,21 @@ async function resolvePlayerIframes(html, pageUrl, host, fetchText) {
 
 export async function siteDefinitions(html,pageUrl,fetchText) {
   if(isXPage(pageUrl))return fetchXMedia(pageUrl,fetchText);
+  if(isSocialPage(pageUrl)){
+    const fromHtml=typeof html==='string' && html ? extractSocialMediaFromHtml(html,pageUrl) : [];
+    const redditOnlyDash=socialPlatform(pageUrl)==='reddit' && fromHtml.length>0 &&
+      fromHtml.every(v=>/^https:\/\/v\.redd\.it\/[^/]+\/(?:DASH|CMAF)_\d+\.mp4(?:[?#]|$)/i.test(v.videoUrl));
+    if(fromHtml.length && !redditOnlyDash)return fromHtml;
+    if(typeof fetchText==='function'){
+      try{
+        const fetched=await fetchSocialMedia(pageUrl,fetchText);
+        if(fetched.length)return fetched;
+      }catch(error){
+        if(!fromHtml.length)throw error;
+      }
+    }
+    return fromHtml;
+  }
   const page=new URL(pageUrl),host=page.hostname.replace(/^www\./,'');
   if(host==='123av.com'){
     let embed;

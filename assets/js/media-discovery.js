@@ -1,6 +1,7 @@
 import {mediaHeaders} from './media-headers.js';
 import {isXPage, xPost, xMediaUrl} from './x-media.js';
 import {isMissavPage, missavVideoPage, missavMediaUrl} from './missav-media.js';
+import {isSocialPage, socialPost, socialMediaUrl, socialPlatform} from './social-media.js';
 
 const VALID_FORMATS = new Set(['mp4', 'webm', 'm3u8']);
 const MAX_TABS = 32;
@@ -88,6 +89,17 @@ export function createMediaDiscovery() {
         site: 'missav'
       };
     }
+    if (isSocialPage(pageUrl)) {
+      const platform = socialPlatform(pageUrl);
+      const sourcePost = socialPost(item.pageUrl || pageUrl);
+      if (!sourcePost || sourcePost.site !== platform || !socialMediaUrl(item.videoUrl, platform)) return null;
+      return {
+        ...item,
+        pageUrl: sourcePost.pageUrl,
+        title: String(item.title || '').slice(0, 300),
+        site: platform
+      };
+    }
     return item;
   }
 
@@ -106,7 +118,7 @@ export function createMediaDiscovery() {
     }
     if (pageUrl && !entry.pageUrl) {
       entry.pageUrl = pageUrl;
-      if (isXPage(pageUrl) || isMissavPage(pageUrl)) {
+      if (isXPage(pageUrl) || isMissavPage(pageUrl) || isSocialPage(pageUrl)) {
         for (const [fId, frameMap] of entry.network) {
           for (const [videoUrl, item] of frameMap) {
             const scoped = applySiteScope(item, pageUrl);
@@ -137,17 +149,22 @@ export function createMediaDiscovery() {
           if (isXPage(pageUrl) && (!sourcePost || !xMediaUrl(url.href))) continue;
           const missavSource = missavVideoPage(video.pageUrl);
           if (isMissavPage(pageUrl) && (!missavSource || !missavMediaUrl(url.href))) continue;
+          const socialSite = socialPlatform(pageUrl);
+          const socialSource = socialPost(video.pageUrl);
+          if (isSocialPage(pageUrl) && (!socialSource || socialSource.site !== socialSite || !socialMediaUrl(url.href, socialSite))) continue;
+          const scopedPageUrl = sourcePost?.pageUrl || missavSource || socialSource?.pageUrl;
+          const scopedSite = sourcePost ? 'x' : missavSource ? 'missav' : socialSource?.site;
           videos.push({
             videoUrl: url.href,
             quality: video.quality,
             format: video.format,
             headers: mediaHeaders(video.headers, frameUrl),
-            ...(sourcePost || missavSource ? {
-              pageUrl: sourcePost?.pageUrl || missavSource,
+            ...(scopedPageUrl ? {
+              pageUrl: scopedPageUrl,
               title: String(video.title || '').slice(0, 300),
               thumbnail: video.thumbnail,
               thumbnails: video.thumbnails,
-              site: sourcePost ? 'x' : 'missav'
+              site: scopedSite
             } : {})
           });
         } catch {}

@@ -3,6 +3,7 @@ import {DirectDownloader} from './direct-downloader.js';
 import {resolveMedia} from './media-resolver.js';
 import {mediaHeaders} from './media-headers.js';
 import {isXPage} from './x-media.js';
+import {socialPlatform} from './social-media.js';
 import {fetchBytes,errorData,restoreError,networkError} from './network.js';
 import {createProgressReporter} from './progress-reporter.js';
 
@@ -17,8 +18,18 @@ async function fetchText(url,headers={}){
   try {return new TextDecoder().decode((await fetchBytes(url,{headers:clean,signal:controller.signal,maxBytes:16*1024*1024})).data);}
   finally {if(id)await headerBridge.remove(id);}
 }
+async function fetchPageHtml(pageUrl){
+  if(isXPage(pageUrl) || socialPlatform(pageUrl)==='bsky')return '';
+  try{return await fetchText(pageUrl,{Referer:pageUrl});}
+  catch(error){
+    if(error?.name==='AbortError')throw error;
+    const site=socialPlatform(pageUrl);
+    if(site==='instagram' || site==='reddit')return '';
+    throw error;
+  }
+}
 async function resolveSource(strict=false){
-  const html=isXPage(task.pageUrl)?'':await fetchText(task.pageUrl,{Referer:task.pageUrl});
+  const html=await fetchPageHtml(task.pageUrl);
   const source=await resolveMedia(html,task.pageUrl,task.quality,fetchText,{...(strict?{format:task.format,strictQuality:true}:{}),preferMp4:task.outputFormat==='mp4'});
   source.headers=mediaHeaders(source.headers || task.headers,task.pageUrl);
   source.title ||= task.title;
