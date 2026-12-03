@@ -40,6 +40,7 @@ export const state = {
   maxConcurrentTasks: 6,
   maxPendingTasks: 0,
   outputFormat: 'mp4',
+  theme: 'dark',
   profileSourceOpen: false,
   profileListScroll: 0,
   profileDetailsCollapsed: false,

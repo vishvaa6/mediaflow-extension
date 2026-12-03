@@ -35,12 +35,15 @@ const root=path.resolve(__dirname,'..');
     assert.ok(frame,'extension panel is embedded in the page');
     await frame.waitForSelector('.popup-tabs-bar');
     assert.equal(await page.evaluate(()=>localStorage.getItem('mediaflowOverlayGrant:secret-test-grant')),null,'grant is consumed');
-    assert.match(await page.locator('html > div').evaluate(el=>getComputedStyle(el).backdropFilter),/blur\(28px\)/);
-    assert.equal(await page.locator('html > div').evaluate(el=>getComputedStyle(el).borderRadius),'24px');
+    assert.equal(await page.locator('html > div').evaluate(el=>getComputedStyle(el).backdropFilter),'none');
+    assert.equal(await page.locator('html > div').evaluate(el=>getComputedStyle(el).borderRadius),'14px');
     assert.equal(await page.locator('html > div').evaluate(el=>Math.round(el.getBoundingClientRect().width)),900);
-    assert.equal(await page.locator('html > div').evaluate(el=>getComputedStyle(el).backgroundColor),'rgba(8, 8, 12, 0.52)');
+    assert.equal(await page.locator('html > div').evaluate(el=>getComputedStyle(el).backgroundColor),'rgb(9, 9, 11)');
+    assert.notEqual(await page.locator('html > div').evaluate(el=>getComputedStyle(el).boxShadow),'none');
+    assert.equal(await page.locator('svg[data-mediaflow-glass-defs]').count(),0,'no SVG glass lens defs mounted');
     assert.equal(await frame.locator('html').getAttribute('data-surface'),'overlay');
-    if(process.env.POPUP_SCREENSHOT){await page.waitForTimeout(500);await page.screenshot({path:process.env.POPUP_SCREENSHOT});}
+    assert.equal(await frame.locator('html').getAttribute('data-theme'),'dark');
+    if(process.env.POPUP_SCREENSHOT){await page.waitForTimeout(300);await page.screenshot({path:process.env.POPUP_SCREENSHOT});}
     const resizeHandle=frame.locator('#btn-resize-popup');
     const grip=await resizeHandle.boundingBox();
     await page.mouse.move(grip.x+grip.width/2,grip.y+grip.height/2);
@@ -97,6 +100,6 @@ const root=path.resolve(__dirname,'..');
     assert.deepEqual(olderChrome.changes,[{tabId:1,popup:'src/pages/popup/index.html?surface=popup'}]);
     assert.equal(await page.locator('html > div').count(),0);
     assert.deepEqual(errors,[]);
-    console.log('PASS: authorized in-page glass blurs the live page, closes, and rejects ungranted frames.');
+    console.log('PASS: authorized in-page Studio overlay opens cleanly, resizes, closes, and rejects ungranted frames.');
   }finally{await browser.close();}
 })().catch(error=>{console.error(error);process.exitCode=1;});

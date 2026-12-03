@@ -2,8 +2,7 @@ import {is91PornPage} from '../../../assets/js/porn91-media.js';
 import {icon} from '../../../assets/js/icons.js';
 import {createPopupSurface} from '../../../assets/js/popup-surface.js';
 import {normalizeQueueLimit, normalizePendingLimit} from '../../../assets/js/queue-limits.js';
-import {createLiquidWorkspace} from '../../../assets/js/liquid-workspace.js';
-import {queueStorage, historyStorage, settingsStorage} from '../../../assets/js/storage.js';
+import {queueStorage, historyStorage, settingsStorage, normalizeTheme} from '../../../assets/js/storage.js';
 import {
   state,
   isManagedPage,
@@ -33,7 +32,31 @@ import {renderSettingsTab} from './tabs/settings.js';
 import {bindEvents} from './events.js';
 
 const popupSurface = createPopupSurface();
-const liquidWorkspace = createLiquidWorkspace();
+const systemDarkQuery = window.matchMedia?.('(prefers-color-scheme: dark)');
+
+function resolveTheme(preference = state.theme) {
+  const normalized = normalizeTheme(preference);
+  if (normalized === 'system') {
+    return systemDarkQuery?.matches === false ? 'light' : 'dark';
+  }
+  return normalized;
+}
+
+function applyTheme(preference = state.theme) {
+  const resolved = resolveTheme(preference);
+  document.documentElement.dataset.theme = resolved;
+  if (popupSurface.surface === 'overlay' && window.parent && window.parent !== window) {
+    try {
+      window.parent.postMessage({type: 'mediaflow-overlay-theme', theme: resolved}, '*');
+    } catch {}
+  }
+}
+
+systemDarkQuery?.addEventListener?.('change', () => {
+  if (normalizeTheme(state.theme) === 'system') applyTheme('system');
+});
+
+applyTheme(state.theme);
 
 function renderTabContent() {
   if (state.activeTab === 'video') return renderVideoQueueTab();
@@ -64,14 +87,6 @@ function render({resetProfileScroll = false} = {}) {
 
   container.innerHTML = `
     <div class="App">
-      <!-- Ambient refractive light-spill & artwork background field (popup/tab only) -->
-      <div class="liquid-ambient-stage" aria-hidden="true">
-        <span class="liquid-ambient-orb orb-a"></span>
-        <span class="liquid-ambient-orb orb-b"></span>
-        <span class="liquid-ambient-orb orb-c"></span>
-        <span class="liquid-ambient-art"></span>
-      </div>
-
       <!-- Toasts Container -->
       <div class="toast-container-modern" role="status" aria-live="polite" aria-atomic="true">
         ${state.toasts.map(toast => `
@@ -131,7 +146,6 @@ function render({resetProfileScroll = false} = {}) {
 
   seedRenderedProgressMarkup();
   bindEvents(container.querySelector('.App'));
-  liquidWorkspace.bind({surface: popupSurface.surface, thumbnail: state.videoThumbnail});
   popupSurface.bindResize(document.getElementById('btn-resize-popup'));
   bindThumbnailFallbacks();
   if (state.activeTab === 'profile') updateProfileSelection();
@@ -163,6 +177,8 @@ function applySettingsSnapshot(settings) {
   state.maxPendingTasks = normalizePendingLimit(settings.maxPendingTasks);
   state.outputFormat = settings.outputFormat || 'mp4';
   state.showThumbnails = settings.showThumbnails !== false;
+  state.theme = normalizeTheme(settings.theme);
+  applyTheme(state.theme);
 }
 
 async function attachSourceTab(activeTab) {

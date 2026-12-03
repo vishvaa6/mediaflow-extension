@@ -397,19 +397,20 @@ function isOpaqueColor(color) {
     await page.locator('[data-tab="settings"]').click();
     await assertIconAccessibility('Settings view');
 
-    // 4. Reduced motion & reduced transparency fallbacks (popup + glass workspace)
+    // 4. Reduced motion & reduced transparency fallbacks (Precision Studio popup)
     await page.emulateMedia({reducedMotion: 'reduce'});
     await page.locator('[data-tab="video"]').click();
     const reducedMotionCheck = await page.evaluate(() => {
       const nav = document.querySelector('.popup-tabs-bar');
-      const lens = nav.querySelector('.liquid-nav-lens');
       const btn = nav.querySelector('.popup-tab-btn');
       return {
-        lensAnimations: lens.getAnimations().length,
+        hasLegacyLens: Boolean(nav.querySelector('.liquid-nav-lens')),
+        hasAmbientStage: Boolean(document.querySelector('.liquid-ambient-stage')),
         btnTransitionDuration: getComputedStyle(btn).transitionDuration
       };
     });
-    assert.equal(reducedMotionCheck.lensAnimations, 0, 'reduced motion disables liquid nav lens animation');
+    assert.equal(reducedMotionCheck.hasLegacyLens, false, 'legacy liquid nav lens is removed');
+    assert.equal(reducedMotionCheck.hasAmbientStage, false, 'legacy ambient stage is removed');
     assert.equal(reducedMotionCheck.btnTransitionDuration, '0s', 'reduced motion disables button transitions');
 
     const navBox = await page.locator('.popup-tabs-bar').boundingBox();
@@ -417,7 +418,7 @@ function isOpaqueColor(color) {
     assert.equal(
       await page.locator('.popup-tabs-bar').evaluate(el => el.style.getPropertyValue('--light-x')),
       '',
-      'reduced motion disables pointer-tracking light shimmer'
+      'no pointer-tracking shimmer style is set on nav bar'
     );
     await page.emulateMedia({reducedMotion: 'no-preference'});
 
@@ -561,10 +562,11 @@ function isOpaqueColor(color) {
     assert.equal(overlayResult.success, true, 'overlay opens cleanly under prefers-reduced-transparency: reduce');
     const hostStyles = await overlayPage.locator('[data-mediaflow-glass-panel]').evaluate(el => {
       const s = getComputedStyle(el);
-      return {backdropFilter: s.backdropFilter, backgroundColor: s.backgroundColor, transitionDuration: s.transitionDuration};
+      return {backdropFilter: s.backdropFilter, backgroundColor: s.backgroundColor, borderRadius: s.borderRadius, transitionDuration: s.transitionDuration};
     });
-    assert.equal(hostStyles.backdropFilter, 'none', 'overlay host disables backdrop-filter under reduced transparency');
-    assert.equal(hostStyles.backgroundColor, 'rgb(36, 36, 38)', 'overlay host uses opaque dark surface under reduced transparency');
+    assert.equal(hostStyles.backdropFilter, 'none', 'overlay host keeps backdrop-filter disabled');
+    assert.equal(hostStyles.backgroundColor, 'rgb(9, 9, 11)', 'overlay host uses opaque Precision Studio dark surface');
+    assert.equal(hostStyles.borderRadius, '14px', 'overlay host uses 14px studio frame radius');
     assert.equal(hostStyles.transitionDuration, '0s', 'overlay host disables transitions under reduced motion');
 
     assert.deepEqual(errors, [], 'no uncaught page errors');

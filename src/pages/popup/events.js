@@ -546,6 +546,20 @@ function bindSettingsEvents(scroll) {
       return;
     }
 
+    if (event.target.matches('#theme-select')) {
+      const previous = state.theme;
+      const next = event.target.value === 'light' || event.target.value === 'system' ? event.target.value : 'dark';
+      state.theme = next;
+      try {
+        state.theme = await settingsStorage.setTheme(next);
+      } catch (error) {
+        state.theme = previous;
+        requestRender();
+        showToast(error.message, 'error');
+      }
+      return;
+    }
+
     if (event.target.matches('#settings-pending-limit')) {
       try {
         state.maxPendingTasks = await settingsStorage.setMaxPendingTasks(event.target.value);
