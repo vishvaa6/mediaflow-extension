@@ -2,7 +2,6 @@ import {expandHlsChoices} from './hls-playlist.js';
 import {icon} from './icons.js';
 import {videoKey} from './video-details.js';
 import {notifyIfContextInvalid} from './extension-context.js';
-import {ensureCspSafeGlassDefs} from './liquid-optics.js';
 
 const height=video=>Number(String(video.quality || '').match(/\d+/)?.[0]) || 0;
 const validVariants=videos=>videos.filter(video=>video?.videoUrl && ['mp4','webm','m3u8'].includes(video.format));
@@ -57,7 +56,7 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
     setStyle(record.menu,'bottom',openBelow?'auto':`${window.innerHeight-rect.top+6}px`);
     setStyle(record.menu,'max-height',`${Math.max(0,Math.min(292,openBelow?below:above))}px`);
     setStyle(record.menu,'transform-origin',openBelow?'top right':'bottom right');
-    setStyle(record.menu,'--mf-menu-offset',openBelow?'-6px':'6px');
+    setStyle(record.menu,'--mf-menu-offset',openBelow?'-4px':'4px');
   }
   function expandedMasterUrls(videos){
     const covered=new Set();
@@ -127,9 +126,9 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
           sync(latest);
           if(!reducedMotion.matches){
             record.label.animate([
-              {opacity:.4,transform:'translateY(4px)'},
+              {opacity:.4,transform:'translateY(3px)'},
               {opacity:1,transform:'translateY(0)'}
-            ],{duration:220,easing:'cubic-bezier(.18,.8,.3,1)'});
+            ],{duration:160,easing:'cubic-bezier(0.16,1,0.3,1)'});
           }
         });
         record.options.append(option);
@@ -151,7 +150,7 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
       if(record.menu.matches(':popover-open'))record.menu.hidePopover();
       const label=document.createElement('span');label.textContent='MediaFlow was reloaded. Refresh this page to reconnect.';
       const refresh=document.createElement('button');refresh.type='button';refresh.className='mediaflow-reconnect';refresh.textContent='Refresh page';
-      for(const eventName of ['pointerdown','mousedown','touchstart','keydown','keyup'])refresh.addEventListener(eventName,event=>event.stopPropagation());
+      for(const eventName of ['pointerdown','pointerup','mousedown','mouseup','touchstart','keydown','keyup'])refresh.addEventListener(eventName,event=>event.stopPropagation());
       refresh.addEventListener('click',event=>{event.stopPropagation();if(event.isTrusted)location.reload();});
       record.message.replaceChildren(label,refresh);record.message.hidden=false;
     }
@@ -159,9 +158,7 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
   document.addEventListener('mediaflow:context-invalidated',showReconnect);
   const isInteracting=record=>Boolean(record?.pill?.matches?.(':hover,:focus-within') || record?.menu?.matches?.(':popover-open'));
   function removeControl(player,record){
-    clearTimeout(record.messageTimer);clearTimeout(record.removeTimer);clearTimeout(record.tapTimer);record.removeTimer=0;record.tapTimer=0;
-    if(record.glintFrame){cancelAnimationFrame(record.glintFrame);record.glintFrame=0;}
-    record.glintMotion?.forEach(animation=>animation.cancel());
+    clearTimeout(record.messageTimer);clearTimeout(record.removeTimer);record.removeTimer=0;
     record.pill.remove();record.message.remove();controls.delete(player);
     if(record.positioned && ![...controls.values()].some(other=>other.host===record.host))record.host.classList.remove('mediaflow-download-host');
   }
@@ -180,12 +177,6 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
   function sync(entries){
     if(contextInvalid)return;
     latest=entries;
-    if(entries.length && document.documentElement){
-      ensureCspSafeGlassDefs(document.documentElement,'player',[
-        {id:'mf-clear-pill-lens',erode:2,blur:5,preBlur:0.4,scale:20,dispersion:0.14},
-        {id:'mf-regular-menu-lens',erode:3,blur:8,preBlur:0.9,scale:22,dispersion:0.12}
-      ]);
-    }
     const present=new Set();
     for(const entry of entries){
       const player=entry.element;
@@ -203,11 +194,10 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
         const oldMessages=[...host.children].filter(node=>node.classList.contains('mediaflow-download-message') && !claimed.has(node));
         oldPills.shift()?.remove();oldButtons.shift()?.remove();
         const pill=document.createElement('span'),button=document.createElement('button'),message=oldMessages.shift() || document.createElement('span');
-        const trigger=document.createElement('button'),label=document.createElement('span'),glint=document.createElement('span');
+        const trigger=document.createElement('button'),label=document.createElement('span');
         const menu=document.createElement('div'),list=document.createElement('div'),options=document.createElement('div'),note=document.createElement('div');
         if(!mediaElement || host.querySelectorAll('video,iframe').length<2)for(const node of [...oldPills,...oldButtons,...oldMessages])node.remove();
         pill.className='mediaflow-download-pill';
-        glint.className='mediaflow-glint';glint.setAttribute('aria-hidden','true');
         button.type='button';button.className='mediaflow-download';button.innerHTML=icon('download');
         const downloadLabel=document.createElement('span');
         downloadLabel.className='mediaflow-download-label';downloadLabel.textContent='Download';downloadLabel.setAttribute('aria-hidden','true');
@@ -220,12 +210,12 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
         note.className='mediaflow-quality-note';note.setAttribute('role','status');
         list.append(options,note);menu.append(list);
         trigger.popoverTargetElement=menu;
-        pill.append(glint,trigger,button,menu);
+        pill.append(trigger,button,menu);
         message.className='mediaflow-download-message';message.hidden=true;message.setAttribute('role','status');
         const positioned=!fixed && (host.classList.contains('mediaflow-download-host') || getComputedStyle(host).position==='static');
         if(positioned)host.classList.add('mediaflow-download-host');
         host.append(message);
-        record={pill,button,trigger,label,menu,options,note,message,host,positioned,entry,mediaId:'',selectedUrl:'',selectedQuality:'',optionSignature:'',removeTimer:0,glintFrame:0,expandingUntil:0,lastPos:null,pendingLeaveSync:false};
+        record={pill,button,trigger,label,menu,options,note,message,host,positioned,entry,mediaId:'',selectedUrl:'',selectedQuality:'',optionSignature:'',removeTimer:0,lastPos:null,pendingLeaveSync:false};
         controls.set(player,record);
         const onInteractionEnd=()=>{
           if(record.pendingLeaveSync || record.removeTimer || record.entry.toolbarAnchor && !record.toolbarAnchor){
@@ -233,46 +223,10 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
             requestAnimationFrame(()=>sync(latest));
           }
         };
-        pill.addEventListener('pointerenter',()=>{record.expandingUntil=performance.now()+260;},{passive:true});
         pill.addEventListener('pointerleave',onInteractionEnd);
         pill.addEventListener('focusout',onInteractionEnd);
-        pill.addEventListener('pointermove',event=>{
-          if(reducedMotion.matches || event.pointerType==='touch' || menu.contains(event.target) || performance.now()<record.expandingUntil)return;
-          const clientX=event.clientX,clientY=event.clientY;
-          if(record.glintFrame)return;
-          record.glintFrame=requestAnimationFrame(()=>{
-            record.glintFrame=0;
-            if(!pill.isConnected || reducedMotion.matches)return;
-            if(!record.glintMotion){
-              // Move the light inside the fixed rim mask without changing the page DOM.
-              record.glintMotion=['backgroundPositionX','backgroundPositionY'].map(property=>{
-                const animation=glint.animate([{[property]:'100%'},{[property]:'0%'}],{duration:1000,fill:'both'});
-                animation.pause();return animation;
-              });
-            }
-            const rect=pill.getBoundingClientRect();
-            if(rect.width && rect.height){
-              const position=[(clientX-rect.left)/rect.width,(clientY-rect.top)/rect.height];
-              record.glintMotion.forEach((animation,index)=>{animation.currentTime=1000*Math.max(0,Math.min(1,position[index]));});
-            }
-          });
-        },{passive:true});
-        for(const name of ['pointerdown','mousedown','touchstart'])button.addEventListener(name,event=>event.stopPropagation());
-        for(const node of [trigger,menu])for(const name of ['pointerdown','mousedown','touchstart','click','keydown','keyup'])node.addEventListener(name,event=>event.stopPropagation());
-        const pulsePill=event=>{
-          if(reducedMotion.matches)return;
-          const rect=pill.getBoundingClientRect();
-          if(!rect.width || !rect.height)return;
-          pill.style.setProperty('--mf-tap-x',`${Math.max(0,Math.min(100,(event.clientX-rect.left)/rect.width*100)).toFixed(1)}%`);
-          pill.style.setProperty('--mf-tap-y',`${Math.max(0,Math.min(100,(event.clientY-rect.top)/rect.height*100)).toFixed(1)}%`);
-          pill.removeAttribute('data-energized');
-          void pill.offsetWidth;
-          pill.setAttribute('data-energized','');
-          clearTimeout(record.tapTimer);
-          record.tapTimer=setTimeout(()=>pill.removeAttribute('data-energized'),380);
-        };
-        button.addEventListener('pointerdown',pulsePill,{passive:true});
-        trigger.addEventListener('pointerdown',pulsePill,{passive:true});
+        for(const name of ['pointerdown','pointerup','mousedown','mouseup','touchstart'])button.addEventListener(name,event=>event.stopPropagation());
+        for(const node of [trigger,menu])for(const name of ['pointerdown','pointerup','mousedown','mouseup','touchstart','click','keydown','keyup'])node.addEventListener(name,event=>event.stopPropagation());
         button.addEventListener('click',event=>{event.preventDefault();event.stopImmediatePropagation();if(event.isTrusted)download(record);});
         menu.addEventListener('beforetoggle',event=>{
           const open=event.newState==='open';
@@ -314,13 +268,16 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
         movePill(record.pill,host);
       }
       if(record.message.parentElement!==host)host.append(record.message);
+      const offsetTop=Number.isFinite(entry.pillOffset?.top)?entry.pillOffset.top:10;
+      const offsetRight=Number.isFinite(entry.pillOffset?.right)?entry.pillOffset.right:10;
       if(mediaElement){
         const rect=player.getBoundingClientRect(),parent=host.getBoundingClientRect();
         const top=Math.round(fixed?rect.top:rect.top-parent.top-host.clientTop+host.scrollTop);
         const right=Math.round(fixed?document.documentElement.clientWidth-rect.right:parent.left+host.clientLeft+host.clientWidth-rect.right-host.scrollLeft);
-        const playerWidth=Math.max(0,Math.round(rect.width)-20);
+        const playerWidth=Math.max(0,Math.round(rect.width)-Math.max(20,offsetRight+10));
         const minorHoverShift=Boolean(
           isInteracting(record) && record.lastPos &&
+          record.lastPos.offsetTop===offsetTop && record.lastPos.offsetRight===offsetRight &&
           Math.abs(top-record.lastPos.top)<=6 &&
           Math.abs(right-record.lastPos.right)<=6 &&
           Math.abs(playerWidth-record.lastPos.width)<=12
@@ -328,15 +285,26 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
         if(minorHoverShift){
           record.pendingLeaveSync=true;
         }else{
-          record.lastPos={top,right,width:playerWidth};
+          record.lastPos={top,right,width:playerWidth,offsetTop,offsetRight};
           if(fixed)setStyle(record.message,'position','fixed');
           if(!anchor){
             if(fixed)setStyle(record.pill,'position','fixed');
             setStyle(record.pill,'--mf-player-width',`${playerWidth}px`);
-            setStyle(record.pill,'top',`${top+10}px`);setStyle(record.pill,'right',`${right+10}px`);
+            setStyle(record.pill,'top',`${top+offsetTop}px`);setStyle(record.pill,'right',`${right+offsetRight}px`);
           }
-          setStyle(record.message,'top',`${top+48}px`);setStyle(record.message,'right',`${right+10}px`);
+          setStyle(record.message,'top',`${top+offsetTop+38}px`);setStyle(record.message,'right',`${right+offsetRight}px`);
         }
+      }else if(!entry.pageButton){
+        let top=0,right=0;
+        if(host!==player && !fixed){
+          const rect=player.getBoundingClientRect(),parent=host.getBoundingClientRect();
+          top=Math.round(rect.top-parent.top-host.clientTop+host.scrollTop);
+          right=Math.round(parent.left+host.clientLeft+host.clientWidth-rect.right-host.scrollLeft);
+        }
+        if(!anchor){
+          setStyle(record.pill,'top',`${top+offsetTop}px`);setStyle(record.pill,'right',`${right+offsetRight}px`);
+        }
+        setStyle(record.message,'top',`${top+offsetTop+38}px`);setStyle(record.message,'right',`${right+offsetRight}px`);
       }
       if(!samePlayer(record.entry,entry)){
         record.menu.hidePopover();setMessage(record,'');record.mediaId='';record.selectedUrl='';record.selectedQuality='';
