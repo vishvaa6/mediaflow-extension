@@ -1,0 +1,1312 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import vm from 'node:vm';
+import {fileURLToPath} from 'node:url';
+import path from 'node:path';
+import {
+  SOCIAL_PLATFORMS,
+  socialPlatform,
+  socialPlatformLabel,
+  isSocialPage,
+  isViewportManagedSite,
+  socialPost,
+  socialVideoKey,
+  socialMediaUrl,
+  socialThumbnailUrl,
+  extractSocialMedia,
+  extractSocialMediaFromHtml,
+  fetchSocialMedia,
+  expandSocialPlaylist,
+  parseSocialPayloadText
+} from '../assets/js/social-media.js';
+import {visibleSocialPlayers, sameSocialThumbnail} from '../assets/js/social-viewport.js';
+import {socialDetector, installSocialDetection} from '../assets/js/social-detection.js';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const repoRoot = path.resolve(__dirname, '..');
+
+function makeView({width = 1280, height = 800} = {}) {
+  const view = {
+    innerWidth: width,
+    innerHeight: height,
+    getComputedStyle: node => node._style || {
+      display: 'block',
+      visibility: 'visible',
+      opacity: '1',
+      overflowX: 'visible',
+      overflowY: 'visible',
+      pointerEvents: 'auto'
+    }
+  };
+  view.top = view;
+  return view;
+}
+
+function makeNode({
+  tag = 'div',
+  attrs = {},
+  classes = [],
+  id = '',
+  textContent = '',
+  rect = {left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360},
+  parent = null,
+  ownerDocument = null,
+  style = null,
+  shadowRoot = null,
+  extra = {}
+} = {}) {
+  const node = {
+    nodeType: 1,
+    tagName: tag.toUpperCase(),
+    id,
+    textContent,
+    parentElement: parent,
+    ownerDocument,
+    shadowRoot,
+    _attrs: attrs,
+    _classes: new Set(classes),
+    _children: [],
+    _style: style,
+    get children() { return node._children; },
+    classList: {contains: cls => node._classes.has(cls)},
+    getAttribute: name => (name in node._attrs ? node._attrs[name] : null),
+    hasAttribute: name => name in node._attrs,
+    getBoundingClientRect: () => rect,
+    contains: target => {
+      for (let cur = target; cur; cur = cur.parentElement) {
+        if (cur === node) return true;
+      }
+      return false;
+    },
+    matches: selector => selector.split(',').some(part => {
+      const s = part.trim();
+      if (!s) return false;
+      if (s === tag) return true;
+      if (s === 'a[href]') return tag === 'a' && node.getAttribute('href') != null;
+      if (s === 'source[src]') return tag === 'source' && node.getAttribute('src') != null;
+      if (s.startsWith('.') && node._classes.has(s.slice(1))) return true;
+      const tagAttr = s.match(/^([a-z0-9-]+)\[([^=\]]+)\]$/i);
+      if (tagAttr) return tag === tagAttr[1].toLowerCase() && node.hasAttribute(tagAttr[2]);
+      const bareAttr = s.match(/^\[([^=\]]+)\]$/);
+      if (bareAttr) return node.hasAttribute(bareAttr[1]);
+      const prefixAttr = s.match(/^\[([^=^*\]]+)\^="([^"]+)"\]$/);
+      if (prefixAttr) return String(node.getAttribute(prefixAttr[1]) || '').startsWith(prefixAttr[2]);
+      const containsAttr = s.match(/^\[([^=^*\]]+)\*="([^"]+)"\]$/);
+      if (containsAttr) return String(node.getAttribute(containsAttr[1]) || '').includes(containsAttr[2]);
+      const eqAttr = s.match(/^\[([^=^*\]]+)="([^"]+)"\]$/);
+      if (eqAttr) return node.getAttribute(eqAttr[1]) === eqAttr[2];
+      return false;
+    }),
+    closest: selector => {
+      for (let cur = node; cur; cur = cur.parentElement) {
+        if (cur.matches(selector)) return cur;
+      }
+      return null;
+    },
+    querySelector: selector => node.querySelectorAll(selector)[0] || null,
+    querySelectorAll: selector => {
+      const out = [];
+      const visit = cur => {
+        for (const child of cur._children) {
+          if (child.matches(selector)) out.push(child);
+          visit(child);
+        }
+      };
+      visit(node);
+      return out;
+    },
+    ...extra
+  };
+  if (parent) parent._children.push(node);
+  return node;
+}
+
+function makeDocument({title = 'Social Test'} = {}) {
+  const doc = {title, documentElement: {outerHTML: '<html></html>'}, scrollingElement: null, body: null, _children: []};
+  doc.scrollingElement = doc.documentElement;
+  doc.body = makeNode({tag: 'body', ownerDocument: doc, rect: {left: 0, top: 0, right: 1280, bottom: 800, width: 1280, height: 800}});
+  doc._children.push(doc.body);
+  doc.querySelector = selector => doc.body.querySelector(selector);
+  doc.querySelectorAll = selector => doc.body.querySelectorAll(selector);
+  return doc;
+}
+
+test('social-media.js is a pure flat ES module compatible with Android resolver.html', () => {
+  const src = fs.readFileSync(path.join(repoRoot, 'assets/js/social-media.js'), 'utf8');
+  const imports = [...src.matchAll(/^\s*import\s+[\s\S]*?from\s+['"]([^'"]+)['"]/gm)].map(m => m[1]);
+  assert.deepEqual(imports, ['./hls-playlist.js']);
+  assert.doesNotMatch(src, /\b(?:chrome\.|browser\.|process\.|require\(|node:|window\.|document\.)/);
+  assert.deepEqual(SOCIAL_PLATFORMS, ['instagram', 'facebook', 'threads', 'tiktok', 'reddit', 'bsky', 'pinterest', 'linkedin']);
+});
+
+test('socialPlatform, socialPlatformLabel, isSocialPage, and isViewportManagedSite cover all 8 platforms and reject spoofed hosts', () => {
+  const cases = [
+    ['https://www.instagram.com/reel/C8abc123/', 'instagram', 'Instagram'],
+    ['https://m.instagram.com/p/C8abc123/', 'instagram', 'Instagram'],
+    ['https://www.facebook.com/watch/?v=1234567890', 'facebook', 'Facebook'],
+    ['https://fb.watch/abc12345/', 'facebook', 'Facebook'],
+    ['https://www.threads.net/@alice/post/C9xyz123', 'threads', 'Threads'],
+    ['https://www.threads.com/t/C9xyz123', 'threads', 'Threads'],
+    ['https://www.tiktok.com/@alice/video/7350000000000000001', 'tiktok', 'TikTok'],
+    ['https://vm.tiktok.com/ZTRabc123/', 'tiktok', 'TikTok'],
+    ['https://old.reddit.com/r/videos/comments/1abc23/demo/', 'reddit', 'Reddit'],
+    ['https://redd.it/1abc23', 'reddit', 'Reddit'],
+    ['https://bsky.app/profile/alice.bsky.social/post/3k2abcde', 'bsky', 'Bluesky'],
+    ['https://main.bsky.app/profile/alice.bsky.social/post/3k2abcde', 'bsky', 'Bluesky'],
+    ['https://www.pinterest.com/pin/123456789012/', 'pinterest', 'Pinterest'],
+    ['https://www.pinterest.co.uk/pin/123456789012/', 'pinterest', 'Pinterest'],
+    ['https://in.pinterest.com/pin/123456789012/', 'pinterest', 'Pinterest'],
+    ['https://www.pinterest.de/pin/123456789012/', 'pinterest', 'Pinterest'],
+    ['https://pin.it/abc1234', 'pinterest', 'Pinterest'],
+    ['https://www.linkedin.com/feed/update/urn:li:activity:7189012345678901234/', 'linkedin', 'LinkedIn']
+  ];
+  for (const [url, expectedSite, expectedLabel] of cases) {
+    assert.equal(socialPlatform(url), expectedSite, url);
+    assert.equal(socialPlatformLabel(expectedSite), expectedLabel);
+    assert.equal(socialPlatformLabel(url), expectedLabel);
+    assert.equal(isSocialPage(url), true, url);
+    assert.equal(isViewportManagedSite(expectedSite), true);
+  }
+  assert.equal(isViewportManagedSite('x'), true);
+  assert.equal(isViewportManagedSite('missav'), true);
+  assert.equal(isViewportManagedSite('youtube'), false);
+  assert.equal(socialPlatformLabel('x'), 'X');
+  assert.equal(socialPlatformLabel('missav'), 'MissAV');
+
+  const rejected = [
+    'https://instagram.com.evil.test/reel/C8abc123/',
+    'https://notinstagram.com/reel/C8abc123/',
+    'https://facebook.com.attacker.test/watch/?v=123456',
+    'https://threads.net.evil.test/t/C9xyz123',
+    'https://tiktok.com.evil.test/@a/video/7350000000000000001',
+    'https://reddit.com.evil.test/comments/1abc23/',
+    'https://v.redd.it/abc/HLSPlaylist.m3u8',
+    'https://video.bsky.app/watch/did/cid/playlist.m3u8',
+    'https://bsky.app.evil.test/profile/a.bsky.social/post/3k2abc',
+    'https://pinterest.com.evil.test/pin/123456/',
+    'https://pinterest.evil.test/pin/123456/',
+    'https://linkedin.com.evil.test/feed/update/urn:li:activity:7189012345678901234/',
+    'https://x.com/alice/status/2050000000000000001',
+    'https://user:pass@www.instagram.com/reel/C8abc123/',
+    'javascript:alert(1)',
+    'blob:https://www.instagram.com/1234'
+  ];
+  for (const bad of rejected) {
+    assert.equal(socialPlatform(bad), '', `must reject ${bad}`);
+    assert.equal(isSocialPage(bad), false, `must reject ${bad}`);
+  }
+});
+
+test('socialPost and socialVideoKey parse and canonicalize all 8 platforms (feeds, reels, carousels, stories, short links)', () => {
+  // Instagram
+  const igPost = socialPost('https://www.instagram.com/p/C8xAbCdEfGh/?img_index=2&utm_source=ig');
+  assert.equal(igPost.site, 'instagram');
+  assert.equal(igPost.code, 'C8xAbCdEfGh');
+  assert.equal(igPost.index, 2);
+  assert.equal(igPost.pageUrl, 'https://www.instagram.com/p/C8xAbCdEfGh/?img_index=2');
+  assert.equal(socialVideoKey('https://www.instagram.com/p/C8xAbCdEfGh/'), socialVideoKey('https://www.instagram.com/reel/C8xAbCdEfGh/'));
+  assert.equal(socialVideoKey('https://www.instagram.com/reels/C8xAbCdEfGh/'), socialVideoKey('https://www.instagram.com/tv/C8xAbCdEfGh/'));
+  assert.equal(socialVideoKey('https://www.instagram.com/alice/reel/C8xAbCdEfGh/'), socialVideoKey('https://www.instagram.com/reel/C8xAbCdEfGh/'));
+  assert.notEqual(socialVideoKey('https://www.instagram.com/p/C8xAbCdEfGh/?img_index=1'), socialVideoKey('https://www.instagram.com/p/C8xAbCdEfGh/?img_index=2'));
+  assert.equal(socialPost('https://www.instagram.com/p/C8xAbCdEfGh/?img_index=0'), null);
+  assert.equal(socialPost('https://www.instagram.com/p/C8xAbCdEfGh/?img_index=11'), null);
+  assert.equal(socialPost('https://www.instagram.com/explore/'), null);
+  const igStory = socialPost('https://www.instagram.com/stories/alice/3399123456789012345/');
+  assert.equal(igStory.kind, 'story');
+  assert.equal(igStory.id, '3399123456789012345');
+  assert.equal(igStory.key, 'instagram:story:3399123456789012345');
+
+  // Facebook
+  assert.equal(
+    socialVideoKey('https://www.facebook.com/watch/?v=123456789012'),
+    socialVideoKey('https://www.facebook.com/reel/123456789012')
+  );
+  assert.equal(
+    socialVideoKey('https://www.facebook.com/alice/videos/123456789012/'),
+    socialVideoKey('https://www.facebook.com/videos/123456789012/')
+  );
+  assert.equal(socialPost('https://www.facebook.com/stories/UzpfSVNDOjEyMzQ1/').kind, 'story');
+  assert.equal(socialPost('https://www.facebook.com/share/v/1AbCdEfGh/').kind, 'video');
+  assert.equal(socialPost('https://www.facebook.com/share/r/1AbCdEfGh/').kind, 'reel');
+  assert.equal(socialPost('https://www.facebook.com/permalink.php?story_fbid=987654321&id=111222').id, '987654321');
+  assert.equal(socialPost('https://fb.watch/sHoRt123/').kind, 'short');
+  assert.equal(socialPost('https://www.facebook.com/watch/'), null);
+
+  // Threads
+  assert.equal(
+    socialVideoKey('https://www.threads.net/@alice/post/C9xyzAbCd'),
+    socialVideoKey('https://www.threads.com/t/C9xyzAbCd')
+  );
+  assert.equal(socialPost('https://www.threads.net/@alice/post/C9xyzAbCd?img_index=3').index, 3);
+  assert.equal(socialPost('https://www.threads.net/@alice/post/C9xyzAbCd?img_index=11'), null);
+
+  // TikTok
+  assert.equal(
+    socialVideoKey('https://www.tiktok.com/@alice/video/7350000000000000001'),
+    socialVideoKey('https://m.tiktok.com/v/7350000000000000001.html')
+  );
+  assert.equal(socialPost('https://www.tiktok.com/t/ZTRabc123/').kind, 'short');
+  assert.equal(socialPost('https://vm.tiktok.com/ZTRabc123/').key, 'tiktok:short:ZTRabc123');
+  assert.equal(socialPost('https://www.tiktok.com/foryou'), null);
+
+  // Reddit
+  assert.equal(
+    socialVideoKey('https://www.reddit.com/r/videos/comments/1AbC23/my_video_slug/'),
+    socialVideoKey('https://redd.it/1abc23')
+  );
+  assert.equal(
+    socialVideoKey('https://old.reddit.com/user/alice/comments/1abc23/clip/'),
+    socialVideoKey('https://www.reddit.com/comments/1abc23/')
+  );
+  assert.equal(socialPost('https://www.reddit.com/r/videos/'), null);
+
+  // Bluesky
+  const bsky = socialPost('https://bsky.app/profile/Alice.Bsky.Social/post/3k2abcdefg');
+  assert.equal(bsky.actor, 'alice.bsky.social');
+  assert.equal(bsky.rkey, '3k2abcdefg');
+  assert.equal(bsky.key, 'bsky:alice.bsky.social:3k2abcdefg');
+  assert.equal(socialPost('https://bsky.app/profile/did:plc:abc123xyz/post/3k2abcdefg').actor, 'did:plc:abc123xyz');
+  assert.equal(socialPost('https://bsky.app/profile/alice.bsky.social'), null);
+
+  // Pinterest
+  assert.equal(
+    socialVideoKey('https://www.pinterest.co.uk/pin/cool-clip--123456789012345/'),
+    socialVideoKey('https://www.pinterest.com/pin/123456789012345/')
+  );
+  assert.equal(socialPost('https://pin.it/AbCd123').kind, 'short');
+
+  // LinkedIn
+  assert.equal(
+    socialVideoKey('https://www.linkedin.com/feed/update/urn:li:activity:7189012345678901234/'),
+    socialVideoKey('https://www.linkedin.com/posts/alice-smith_demo-activity-7189012345678901234-XyZw/')
+  );
+  assert.equal(
+    socialPost('https://www.linkedin.com/feed/update/urn%3Ali%3AugcPost%3A7189012345678901235/').urnType,
+    'ugcPost'
+  );
+  assert.equal(socialPost('https://www.linkedin.com/feed/'), null);
+});
+
+test('socialMediaUrl and socialThumbnailUrl enforce strict CDN allowlists and reject unsafe, byte-range, and audio-only URLs', () => {
+  const validMedia = [
+    ['https://scontent-iad3-1.cdninstagram.com/v/t50.2886-16/12345_n.mp4?oh=abc', 'instagram'],
+    ['https://video-iad3-1.xx.fbcdn.net/v/t42.1790-2/12345_n.mp4?efg=eyJ2ZW5jb2RlX3RhZyI6InN2ZV9oZCJ9', 'facebook'],
+    ['https://scontent.cdninstagram.com/v/t50/clip.mp4', 'threads'],
+    ['https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/abc/?mime_type=video_mp4', 'tiktok'],
+    ['https://v16m.tiktokcdn-us.com/video/tos/abc/', 'tiktok'],
+    ['https://v16m.tiktokcdn-eu.com/video/tos/abc/', 'tiktok'],
+    ['https://api16.tiktokv.com/aweme/v1/play/?video_id=123', 'tiktok'],
+    ['https://v16.byteoversea.com/video/tos/abc/', 'tiktok'],
+    ['https://v16.ibytedtos.com/video/tos/abc/', 'tiktok'],
+    ['https://v16.muscdn.com/video/tos/abc/', 'tiktok'],
+    ['https://packaged-media.redd.it/abc123/pb/m2-res_720p.mp4?m=DASHPlaylist.mpd', 'reddit'],
+    ['https://v.redd.it/abc123/HLSPlaylist.m3u8?a=1', 'reddit'],
+    ['https://video.bsky.app/watch/did%3Aplc%3A123/bafkreiabc/playlist.m3u8', 'bsky'],
+    ['https://v1.pinimg.com/videos/mc/720p/ab/cd/ef.mp4', 'pinterest'],
+    ['https://dms.licdn.com/playlist/vid/v2/D4E05AQF123/mp4-720p-30fp-crf28/0/171234?e=999', 'linkedin'],
+    ['https://media.licdn.com/dms/video/D4E05AQF123/mp4-720p.mp4', 'linkedin']
+  ];
+  for (const [url, site] of validMedia) {
+    assert.equal(socialMediaUrl(url, site), url, `expected valid ${site}: ${url}`);
+  }
+
+  const audioEfg = Buffer.from(JSON.stringify({vencode_tag: 'dash_ln_heaac_vbr3_audio'})).toString('base64');
+  const rejectedMedia = [
+    ['http://scontent.cdninstagram.com/v/clip.mp4', 'instagram'],
+    ['https://user:pass@scontent.cdninstagram.com/v/clip.mp4', 'instagram'],
+    ['blob:https://www.instagram.com/550e8400', 'instagram'],
+    ['javascript:alert(1)', 'instagram'],
+    ['https://scontent.cdninstagram.com.evil.test/v/clip.mp4', 'instagram'],
+    ['https://evil.v.redd.it/abc/HLSPlaylist.m3u8', 'reddit'],
+    ['https://v.redd.it/abc/HLSPlaylist.m3u8', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/clip.mp4?bytestart=0&byteend=4095', 'instagram'],
+    ['https://video.xx.fbcdn.net/v/clip.mp4?byteend=8192', 'facebook'],
+    ['https://v.redd.it/abc/DASH_AUDIO_128.mp4', 'reddit'],
+    ['https://v.redd.it/abc/CMAF_AUDIO_64.mp4', 'reddit'],
+    ['https://v16.tiktokcdn.com/audio/tos/abc/?mime_type=audio_mp4', 'tiktok'],
+    [`https://video.xx.fbcdn.net/v/clip.mp4?efg=${encodeURIComponent(audioEfg)}`, 'facebook'],
+    ['https://video.bsky.app/watch/did/cid/seg0.ts', 'bsky'],
+    ['https://video.bsky.app/watch/did/cid/thumbnail.jpg', 'bsky'],
+    ['https://v.redd.it/abc/DASHPlaylist.mpd', 'reddit'],
+    ['https://i.pinimg.com/originals/ab/cd/image.jpg', 'pinterest'],
+    ['https://media.licdn.com/dms/image/D4E03AQF/profile-displayphoto/0/171234', 'linkedin'],
+    ['https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/abc~tplv-tiktokx-origin', 'tiktok'],
+    ['https://scontent.cdninstagram.com/v/t51/extensionless_asset', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/clip.mp4', 'unknown']
+  ];
+  for (const [url, site] of rejectedMedia) {
+    assert.equal(socialMediaUrl(url, site), '', `must reject ${site}: ${url}`);
+  }
+
+  assert.equal(socialThumbnailUrl('https://cdn.bsky.app/img/feed_thumbnail/plain/did/bafk@jpeg', 'bsky'), 'https://cdn.bsky.app/img/feed_thumbnail/plain/did/bafk@jpeg');
+  assert.equal(socialThumbnailUrl('https://attacker.test/thumb.jpg', 'bsky'), '');
+  assert.equal(socialThumbnailUrl('http://i.pinimg.com/236x/a.jpg', 'pinterest'), '');
+});
+
+test('parseSocialPayloadText handles Meta for(;;); prefix and NDJSON, and extractSocialMedia is cycle-safe and bounded', () => {
+  const ndjson = [
+    'for (;;);{"data":{"video":{"id":"99887766","browser_native_hd_url":"https://video.xx.fbcdn.net/v/hd.mp4"}}}',
+    '{"label":"Second","data":{"video":{"id":"99887766","browser_native_sd_url":"https://video.xx.fbcdn.net/v/sd.mp4"}}}'
+  ].join('\n');
+  const parsed = parseSocialPayloadText(ndjson);
+  assert.equal(parsed.length, 2);
+  const fbVideos = extractSocialMedia(ndjson, 'https://www.facebook.com/watch/?v=99887766');
+  assert.equal(fbVideos.length, 2);
+  assert.deepEqual(fbVideos.map(v => v.quality).sort((a, b) => b - a), [720, 360]);
+
+  assert.deepEqual(parseSocialPayloadText('not json at all'), []);
+
+  // Cyclic payload must terminate immediately without throwing or hanging
+  const cyclic = {code: 'C8cyclic1'};
+  cyclic.self = cyclic;
+  assert.deepEqual(extractSocialMedia(cyclic, 'https://www.instagram.com/reel/C8cyclic1/'), []);
+
+  // Deeply nested (> 32 levels) payload is safely bounded
+  let deep = {code: 'C8deep123', video_versions: [{url: 'https://scontent.cdninstagram.com/v/deep.mp4', width: 720, height: 1280}]};
+  for (let i = 0; i < 40; i++) deep = {nested: deep};
+  assert.deepEqual(extractSocialMedia(deep, 'https://www.instagram.com/reel/C8deep123/'), []);
+});
+
+test('Instagram extraction handles Polaris video_versions, carousels, stories, data-sjs SSR, and embed HTML fallback', async () => {
+  const polaris = {
+    items: [
+      {
+        code: 'C8reelXYZ',
+        caption: {text: 'Sunset reel'},
+        image_versions2: {candidates: [{url: 'https://scontent.cdninstagram.com/v/t51/poster_123456.jpg'}]},
+        video_versions: [
+          {url: 'https://scontent.cdninstagram.com/v/t50/reel_1080.mp4', width: 1080, height: 1920},
+          {url: 'https://scontent.cdninstagram.com/v/t50/reel_720.mp4', width: 720, height: 1280},
+          {url: 'https://evil.test/steal.mp4', width: 1080, height: 1920}
+        ]
+      },
+      {
+        code: 'C8other99',
+        video_versions: [{url: 'https://scontent.cdninstagram.com/v/t50/other.mp4', width: 720, height: 1280}]
+      }
+    ]
+  };
+  const reel = extractSocialMedia(polaris, 'https://www.instagram.com/reel/C8reelXYZ/');
+  assert.equal(reel.length, 2);
+  assert.deepEqual(reel.map(v => v.quality), [1080, 720]);
+  assert.match(reel[0].title, /Sunset reel/);
+  assert.equal(reel[0].thumbnail, 'https://scontent.cdninstagram.com/v/t51/poster_123456.jpg');
+  assert.deepEqual(extractSocialMedia(polaris, 'https://www.instagram.com/'), []);
+
+  // Carousel slides
+  const carouselPayload = {
+    code: 'C8carou12',
+    caption: {text: 'Trip dump'},
+    carousel_media: [
+      {image_versions2: {candidates: [{url: 'https://scontent.cdninstagram.com/v/photo1.jpg'}]}},
+      {
+        image_versions2: {candidates: [{url: 'https://scontent.cdninstagram.com/v/slide2_poster.jpg'}]},
+        video_versions: [{url: 'https://scontent.cdninstagram.com/v/slide2.mp4', width: 720, height: 900}]
+      }
+    ]
+  };
+  assert.deepEqual(extractSocialMedia(carouselPayload, 'https://www.instagram.com/p/C8carou12/?img_index=1'), []);
+  const slide2 = extractSocialMedia(carouselPayload, 'https://www.instagram.com/p/C8carou12/?img_index=2');
+  assert.equal(slide2.length, 1);
+  assert.equal(slide2[0].quality, 720);
+  assert.match(slide2[0].title, /Video 2$/);
+  assert.deepEqual(extractSocialMedia(carouselPayload, 'https://www.instagram.com/p/C8carou12/?img_index=3'), []);
+
+  // Stories (reels_media)
+  const storyPayload = {
+    reels_media: [{
+      id: '99999',
+      user: {username: 'alice'},
+      items: [{
+        pk: '3399123456789012345',
+        id: '3399123456789012345_99999',
+        image_versions2: {candidates: [{url: 'https://scontent.cdninstagram.com/v/story_thumb.jpg'}]},
+        video_versions: [{url: 'https://scontent.cdninstagram.com/v/story_clip.mp4', width: 1080, height: 1920}]
+      }]
+    }]
+  };
+  const story = extractSocialMedia(storyPayload, 'https://www.instagram.com/stories/alice/3399123456789012345/');
+  assert.equal(story.length, 1);
+  assert.equal(story[0].quality, 1080);
+
+  // SSR data-sjs & /p/<code>/embed/captioned/ HTML fallback
+  const ssrHtml = `<html><script type="application/json" data-sjs>${JSON.stringify(polaris)}</script></html>`;
+  assert.equal(extractSocialMediaFromHtml(ssrHtml, 'https://www.instagram.com/reel/C8reelXYZ/').length, 2);
+
+  const embedHtml = `<html><meta property="og:title" content="Embed clip"><script>window.__additionalDataLoaded('extra', {"shortcode_media":{"shortcode":"C8embed99","video_url":"https:\\/\\/scontent.cdninstagram.com\\/v\\/embed_clip.mp4","dimensions":{"width":720,"height":1280},"display_url":"https:\\/\\/scontent.cdninstagram.com\\/v\\/embed.jpg"}});</script></html>`;
+  const calls = [];
+  const fetched = await fetchSocialMedia('https://www.instagram.com/p/C8embed99/', async url => {
+    calls.push(url);
+    return embedHtml;
+  });
+  assert.equal(calls[0], 'https://www.instagram.com/p/C8embed99/embed/captioned/');
+  assert.equal(fetched.length, 1);
+  assert.equal(fetched[0].videoUrl, 'https://scontent.cdninstagram.com/v/embed_clip.mp4');
+  assert.equal(fetched[0].quality, 720);
+});
+
+test('Facebook extraction handles Relay progressive_urls, HD/SD fields, NDJSON, SSR data-sjs, og:video, and rejects DASH fragments', () => {
+  const fbRelay = {
+    data: {
+      node: {
+        id: '555666777888',
+        title: {text: 'Launch keynote'},
+        preferred_thumbnail: {image: {uri: 'https://scontent.xx.fbcdn.net/v/poster_555666.jpg'}},
+        videoDeliveryResponseFragment: {
+          videoDeliveryResponseResult: {
+            progressive_urls: [
+              {progressive_url: 'https://video.xx.fbcdn.net/v/keynote_hd.mp4', metadata: {quality: 'HD', width: 1280, height: 720}},
+              {progressive_url: 'https://video.xx.fbcdn.net/v/keynote_sd.mp4', metadata: {quality: 'SD', width: 640, height: 360}},
+              {progressive_url: 'https://video.xx.fbcdn.net/v/dash_frag.mp4?bytestart=0&byteend=9999', metadata: {quality: 'HD'}}
+            ]
+          }
+        },
+        playable_url_quality_hd: 'https://video.xx.fbcdn.net/v/legacy_hd.mp4',
+        playable_url: 'https://video.xx.fbcdn.net/v/legacy_sd.mp4'
+      },
+      other: {
+        id: '111222333444',
+        browser_native_hd_url: 'https://video.xx.fbcdn.net/v/unrelated.mp4'
+      }
+    }
+  };
+  const found = extractSocialMedia(fbRelay, 'https://www.facebook.com/reel/555666777888');
+  assert.equal(found.length, 4);
+  assert.ok(found.every(v => !v.videoUrl.includes('unrelated') && !v.videoUrl.includes('bytestart')));
+  assert.match(found[0].title, /Launch keynote/);
+
+  const ogHtml = `<html><head><meta property="og:title" content="FB OG"><meta property="og:image" content="https://scontent.xx.fbcdn.net/v/og.jpg"><meta property="og:video" content="https://video.xx.fbcdn.net/v/og_video.mp4"></head></html>`;
+  const fromOg = extractSocialMediaFromHtml(ogHtml, 'https://www.facebook.com/watch/?v=555666777888');
+  assert.equal(fromOg.length, 1);
+  assert.equal(fromOg[0].videoUrl, 'https://video.xx.fbcdn.net/v/og_video.mp4');
+});
+
+test('Threads extraction handles Polaris video_versions, carousels, and SSR data-sjs', () => {
+  const payload = {
+    thread_items: [{
+      post: {
+        code: 'C9thr1234',
+        caption: {text: 'Thread clip'},
+        carousel_media: [
+          {video_versions: [{url: 'https://scontent.cdninstagram.com/v/t1.mp4', width: 720, height: 1280}]},
+          {video_versions: [{url: 'https://scontent.cdninstagram.com/v/t2.mp4', width: 1080, height: 1920}]}
+        ]
+      }
+    }]
+  };
+  const s1 = extractSocialMedia(payload, 'https://www.threads.com/@alice/post/C9thr1234');
+  assert.equal(s1.length, 1);
+  assert.equal(s1[0].quality, 720);
+  const s2 = extractSocialMedia(payload, 'https://www.threads.net/t/C9thr1234?img_index=2');
+  assert.equal(s2.length, 1);
+  assert.equal(s2[0].quality, 1080);
+
+  const html = `<html><script type="application/json" data-sjs>${JSON.stringify(payload)}</script></html>`;
+  assert.equal(extractSocialMediaFromHtml(html, 'https://www.threads.net/t/C9thr1234').length, 1);
+});
+
+test('TikTok extraction handles __UNIVERSAL_DATA_FOR_REHYDRATION__, SIGI_STATE, and item_list bitrateInfo', () => {
+  const id = '7350000000000000001';
+  const itemStruct = {
+    id,
+    desc: 'Dance tutorial',
+    video: {
+      width: 576,
+      height: 1024,
+      originCover: 'https://p16-sign-va.tiktokcdn.com/tos-useast2a-p-0037/cover123.jpeg',
+      playAddr: 'https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/play/?mime_type=video_mp4',
+      downloadAddr: 'https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/dl/?mime_type=video_mp4',
+      bitrateInfo: [
+        {
+          GearName: 'normal_1080_0',
+          PlayAddr: {
+            Width: 1080,
+            Height: 1920,
+            UrlList: ['https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/hd1080/?mime_type=video_mp4']
+          }
+        },
+        {
+          GearName: 'lower_540_0',
+          PlayAddr: {
+            Width: 540,
+            Height: 960,
+            UrlList: ['https://v16m.tiktokcdn-us.com/video/tos/useast2a/sd540/?mime_type=video_mp4']
+          }
+        }
+      ]
+    }
+  };
+
+  const universalHtml = `<html><script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify({
+    __DEFAULT_SCOPE__: {'webapp.video-detail': {itemInfo: {itemStruct}}}
+  })}</script></html>`;
+  const fromUniversal = extractSocialMediaFromHtml(universalHtml, `https://www.tiktok.com/@alice/video/${id}`);
+  assert.equal(fromUniversal.length, 4);
+  assert.ok(fromUniversal.some(v => v.quality === 1080));
+  assert.ok(fromUniversal.some(v => v.quality === 540));
+
+  const sigiHtml = `<html><script id="SIGI_STATE" type="application/json">${JSON.stringify({ItemModule: {[id]: itemStruct}})}</script></html>`;
+  assert.equal(extractSocialMediaFromHtml(sigiHtml, `https://www.tiktok.com/v/${id}`).length, 4);
+
+  const feedPayload = {
+    itemList: [
+      {id: '7350000000000000099', desc: 'Other', video: {playAddr: 'https://v16.tiktokcdn.com/video/tos/other/'}},
+      itemStruct
+    ]
+  };
+  const fromFeed = extractSocialMedia(feedPayload, `https://www.tiktok.com/@alice/video/${id}`);
+  assert.ok(fromFeed.every(v => !v.videoUrl.includes('other')));
+});
+
+test('Reddit extraction prioritizes muxed packaged-media-json MP4s, supports .json fallback, and rejects DASH_720 video-only & audio-only', async () => {
+  const pageUrl = 'https://www.reddit.com/r/videos/comments/1abc23/awesome_clip/';
+  const packaged = {
+    playbackMp4s: {
+      permutations: [
+        {source: {url: 'https://packaged-media.redd.it/xyz/pb/m2-res_720p.mp4?m=DASHPlaylist.mpd', dimensions: {width: 1280, height: 720}}},
+        {source: {url: 'https://packaged-media.redd.it/xyz/pb/m2-res_480p.mp4?m=DASHPlaylist.mpd', dimensions: {width: 854, height: 480}}}
+      ]
+    }
+  };
+  const fromPackaged = extractSocialMedia(packaged, pageUrl);
+  assert.equal(fromPackaged.length, 2);
+  assert.deepEqual(fromPackaged.map(v => v.quality), [720, 480]);
+
+  // Reddit .json API listing with both hls_url and video-only DASH_720.mp4 -> DASH_720.mp4 must be rejected!
+  const jsonListing = [{
+    kind: 'Listing',
+    data: {
+      children: [
+        {
+          data: {
+            id: 'other9',
+            title: 'Wrong post',
+            secure_media: {reddit_video: {hls_url: 'https://v.redd.it/wrong/HLSPlaylist.m3u8'}}
+          }
+        },
+        {
+          data: {
+            id: '1abc23',
+            title: 'Awesome clip',
+            preview: {images: [{source: {url: 'https://preview.redd.it/thumb123.jpg?auto=webp&amp;s=abc'}}]},
+            secure_media: {
+              reddit_video: {
+                hls_url: 'https://v.redd.it/xyz/HLSPlaylist.m3u8?a=1&amp;b=2',
+                fallback_url: 'https://v.redd.it/xyz/DASH_720.mp4?source=fallback',
+                width: 1280,
+                height: 720
+              }
+            }
+          }
+        }
+      ]
+    }
+  }];
+  const fromJson = await fetchSocialMedia(pageUrl, async url => {
+    assert.match(url, /\/comments\/1abc23\.json/);
+    return JSON.stringify(jsonListing);
+  });
+  assert.equal(fromJson.length, 1);
+  assert.equal(fromJson[0].format, 'm3u8');
+  assert.equal(fromJson[0].videoUrl, 'https://v.redd.it/xyz/HLSPlaylist.m3u8?a=1&b=2');
+  assert.equal(fromJson[0].thumbnail, 'https://preview.redd.it/thumb123.jpg?auto=webp&s=abc');
+
+  // Combined packaged-media + DASH_720 -> rejects DASH_720 and keeps muxed packaged MP4s
+  const combined = {
+    id: '1abc23',
+    title: 'Combined',
+    packaged_media_json: packaged,
+    secure_media: {reddit_video: {fallback_url: 'https://v.redd.it/xyz/DASH_720.mp4'}}
+  };
+  const combinedVideos = extractSocialMedia(combined, pageUrl);
+  assert.equal(combinedVideos.length, 2);
+  assert.ok(combinedVideos.every(v => v.videoUrl.includes('packaged-media.redd.it')));
+});
+
+test('Bluesky extraction supports HLS embed, public XRPC resolveHandle + getPostThread fallback, and expandSocialPlaylist', async () => {
+  const pageUrl = 'https://bsky.app/profile/alice.bsky.social/post/3k2abcdefg';
+  const did = 'did:plc:xyz123456789';
+  const threadResponse = {
+    thread: {
+      parent: {
+        post: {
+          uri: `at://${did}/app.bsky.feed.post/3k2parent99`,
+          author: {did, handle: 'alice.bsky.social'},
+          embed: {$type: 'app.bsky.embed.video#view', playlist: 'https://video.bsky.app/watch/did%3Aplc%3Axyz/bafkparent/playlist.m3u8'}
+        }
+      },
+      post: {
+        uri: `at://${did}/app.bsky.feed.post/3k2abcdefg`,
+        author: {did, handle: 'alice.bsky.social'},
+        record: {text: 'Blue skies video'},
+        embed: {
+          $type: 'app.bsky.embed.video#view',
+          playlist: 'https://video.bsky.app/watch/did%3Aplc%3Axyz/bafkrei1234567890abcdef/playlist.m3u8',
+          thumbnail: 'https://video.bsky.app/watch/did%3Aplc%3Axyz/bafkrei1234567890abcdef/thumbnail.jpg'
+        }
+      }
+    }
+  };
+  const calls = [];
+  const videos = await fetchSocialMedia(pageUrl, async url => {
+    calls.push(url);
+    if (url.includes('resolveHandle')) return JSON.stringify({did});
+    if (url.includes('getPostThread')) return JSON.stringify(threadResponse);
+    throw Error('unexpected url: ' + url);
+  });
+  assert.equal(calls.length, 2);
+  assert.match(calls[0], /resolveHandle\?handle=alice\.bsky\.social/);
+  assert.match(calls[1], /getPostThread\?uri=at%3A%2F%2Fdid%3Aplc%3Axyz123456789/);
+  assert.equal(videos.length, 1);
+  assert.equal(videos[0].format, 'm3u8');
+  assert.match(videos[0].title, /Blue skies video/);
+
+  // Direct DID post skips resolveHandle
+  const didCalls = [];
+  const didVideos = await fetchSocialMedia(`https://bsky.app/profile/${did}/post/3k2abcdefg`, async url => {
+    didCalls.push(url);
+    return JSON.stringify(threadResponse);
+  });
+  assert.equal(didCalls.length, 1);
+  assert.equal(didVideos.length, 1);
+
+  // expandSocialPlaylist filters foreign & separate-audio renditions
+  const masterM3u8 = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="sep",URI="audio.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=3000000,RESOLUTION=1920x1080,AUDIO="sep"',
+    '1080p/video-only.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2000000,RESOLUTION=1280x720',
+    'https://attacker.test/720p.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1500000,RESOLUTION=1280x720',
+    '720p/video.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=600000,RESOLUTION=640x360',
+    '360p/video.m3u8'
+  ].join('\n');
+  const expanded = await expandSocialPlaylist(videos[0], async () => masterM3u8);
+  assert.equal(expanded.length, 2);
+  assert.deepEqual(expanded.map(v => v.quality), [720, 360]);
+  assert.ok(expanded.every(v => v.videoUrl.startsWith('https://video.bsky.app/')));
+});
+
+test('Pinterest extraction handles __PWS_INITIAL_PROPS__, PinResource videos.video_list, and story_pin_data', () => {
+  const pageUrl = 'https://www.pinterest.com/pin/987654321012345/';
+  const pinResource = {
+    resource_response: {
+      data: {
+        id: '987654321012345',
+        grid_title: 'DIY woodworking',
+        videos: {
+          video_list: {
+            V_720P: {url: 'https://v1.pinimg.com/videos/mc/720p/aa/bb/clip.mp4', width: 720, height: 1280, thumbnail: 'https://i.pinimg.com/originals/aa/bb/0123456789abcdef0123456789abcdef.jpg'},
+            V_EXP7: {url: 'https://v1.pinimg.com/videos/iht/expmp4/aa/bb/clip_exp.mp4', width: 720, height: 1280},
+            V_HLSV4: {url: 'https://v1.pinimg.com/videos/mc/hls/aa/bb/clip.m3u8', width: 720, height: 1280},
+            V_HLSV3_MOBILE: {url: 'https://v1.pinimg.com/videos/mc/hls/aa/bb/mobile.m3u8', width: 480, height: 854}
+          }
+        }
+      }
+    }
+  };
+  const found = extractSocialMedia(pinResource, pageUrl);
+  assert.equal(found.length, 4);
+  assert.equal(found.filter(v => v.format === 'mp4').length, 2);
+  assert.equal(found.filter(v => v.format === 'm3u8').length, 2);
+  assert.match(found[0].title, /DIY woodworking/);
+
+  const storyPinHtml = `<html><script id="__PWS_INITIAL_PROPS__" type="application/json">${JSON.stringify({
+    initialReduxState: {
+      pins: {
+        '987654321012345': {
+          id: '987654321012345',
+          title: 'Idea Pin',
+          story_pin_data: {
+            pages: [{blocks: [{video: {video_list: {V_720P: {url: 'https://v1.pinimg.com/videos/mc/720p/cc/dd/idea.mp4', width: 720, height: 1280}}}}]}]
+          }
+        }
+      }
+    }
+  })}</script></html>`;
+  const fromStoryPin = extractSocialMediaFromHtml(storyPinHtml, pageUrl);
+  assert.equal(fromStoryPin.length, 1);
+  assert.equal(fromStoryPin[0].quality, 720);
+});
+
+test('LinkedIn extraction handles data-sources JSON, VideoObject JSON-LD, and Voyager progressiveStreams', () => {
+  const id = '7189012345678901234';
+  const pageUrl = `https://www.linkedin.com/feed/update/urn:li:activity:${id}/`;
+
+  // Voyager normalized included[] payload
+  const voyager = {
+    included: [
+      {
+        entityUrn: `urn:li:activity:${id}`,
+        commentary: {text: {text: 'Product demo'}},
+        content: {videoComponent: {videoPlayMetadata: 'urn:li:videoPlayMetadata:abc'}}
+      },
+      {
+        entityUrn: 'urn:li:videoPlayMetadata:abc',
+        thumbnail: 'https://media.licdn.com/dms/image/D4E05AQF123/feedshare-shrink_800/0/171234',
+        progressiveStreams: [
+          {width: 1280, height: 720, streamingLocations: [{url: 'https://dms.licdn.com/playlist/vid/v2/D4E05AQF123/mp4-720p-30fp-crf28/0/171234?e=999'}]},
+          {width: 640, height: 360, streamingLocations: [{url: 'https://dms.licdn.com/playlist/vid/v2/D4E05AQF123/mp4-360p-30fp-crf28/0/171234?e=999'}]}
+        ]
+      }
+    ]
+  };
+  const fromVoyager = extractSocialMedia(voyager, pageUrl);
+  assert.equal(fromVoyager.length, 2);
+  assert.deepEqual(fromVoyager.map(v => v.quality), [720, 360]);
+  assert.match(fromVoyager[0].title, /Product demo/);
+
+  // data-sources + VideoObject JSON-LD in HTML
+  const dataSources = JSON.stringify([
+    {src: 'https://dms.licdn.com/playlist/vid/v2/D4E05AQF123/mp4-720p-30fp-crf28/0/171234?e=1', type: 'video/mp4', 'data-bitrate': 2000000}
+  ]).replace(/"/g, '&quot;');
+  const ldJson = JSON.stringify({
+    '@type': 'VideoObject',
+    name: 'LD Video',
+    contentUrl: 'https://media.licdn.com/dms/video/D4E05AQF123/mp4-1080p.mp4',
+    thumbnailUrl: 'https://media.licdn.com/dms/image/D4E05AQF123/poster.jpg',
+    width: 1920,
+    height: 1080
+  });
+  const html = `<html><script type="application/ld+json">${ldJson}</script><video data-sources="${dataSources}"></video></html>`;
+  const fromHtml = extractSocialMediaFromHtml(html, pageUrl);
+  assert.equal(fromHtml.length, 2);
+  assert.ok(fromHtml.some(v => v.quality === 1080));
+  assert.ok(fromHtml.some(v => v.quality === 720));
+});
+
+test('sameSocialThumbnail matches signed CDN variants and rejects mismatched or foreign URLs', () => {
+  assert.equal(
+    sameSocialThumbnail(
+      'https://scontent-iad3-1.cdninstagram.com/v/t51.2885-15/44556677_123456_n.jpg?oh=aaa',
+      'https://scontent-lax3-2.cdninstagram.com/v/t51.2885-15/44556677_123456_n.jpg?oh=bbb'
+    ),
+    true
+  );
+  assert.equal(
+    sameSocialThumbnail(
+      'https://i.pinimg.com/236x/aa/bb/cc/0123456789abcdef0123456789abcdef.jpg',
+      'https://i.pinimg.com/originals/aa/bb/cc/0123456789abcdef0123456789abcdef.jpg'
+    ),
+    true
+  );
+  assert.equal(
+    sameSocialThumbnail(
+      'https://video.bsky.app/watch/did/bafkrei1234567890abcdef/thumbnail.jpg',
+      'https://cdn.bsky.app/img/feed_thumbnail/plain/did/bafkrei1234567890abcdef@jpeg'
+    ),
+    true
+  );
+  assert.equal(
+    sameSocialThumbnail(
+      'https://scontent.cdninstagram.com/v/111111111111_n.jpg',
+      'https://scontent.cdninstagram.com/v/222222222222_n.jpg'
+    ),
+    false
+  );
+  assert.equal(sameSocialThumbnail('https://evil.test/a.jpg', 'https://evil.test/a.jpg'), false);
+});
+
+test('visibleSocialPlayers resolves feed cards, Reddit open Shadow DOM packaged-media-json, Stories pillOffset, Reels poster match, carousels, and click-shield overlayHost', () => {
+  const view = makeView();
+
+  // 1. Reddit open Shadow DOM (<shreddit-player>) with packaged-media-json
+  const redditDoc = makeDocument({title: 'Reddit Feed'});
+  const shredditPost = makeNode({
+    tag: 'shreddit-post',
+    attrs: {permalink: '/r/videos/comments/1abc23/cool_clip/', 'post-title': 'Cool Reddit Clip'},
+    parent: redditDoc.body,
+    ownerDocument: redditDoc
+  });
+  const lightWrapper = makeNode({tag: 'div', parent: shredditPost, ownerDocument: redditDoc});
+  const shadowRoot = makeNode({tag: 'div', ownerDocument: redditDoc});
+  const shadowVideo = makeNode({
+    tag: 'video',
+    attrs: {src: 'blob:https://www.reddit.com/uuid'},
+    parent: shadowRoot,
+    ownerDocument: redditDoc,
+    extra: {currentSrc: 'blob:https://www.reddit.com/uuid', paused: false, ended: false}
+  });
+  makeNode({
+    tag: 'shreddit-player',
+    attrs: {
+      'packaged-media-json': JSON.stringify({
+        playbackMp4s: {
+          permutations: [
+            {source: {url: 'https://packaged-media.redd.it/xyz/pb/m2-res_720p.mp4', dimensions: {width: 1280, height: 720}}}
+          ]
+        }
+      })
+    },
+    parent: lightWrapper,
+    ownerDocument: redditDoc,
+    shadowRoot
+  });
+  const redditPlayers = visibleSocialPlayers(redditDoc, 'https://www.reddit.com/r/videos/', view);
+  assert.equal(redditPlayers.length, 1);
+  assert.equal(redditPlayers[0].site, 'reddit');
+  assert.equal(redditPlayers[0].element, shadowVideo);
+  assert.equal(redditPlayers[0].overlayHost, lightWrapper);
+  assert.equal(redditPlayers[0].postId, '1abc23');
+  assert.equal(redditPlayers[0].pillOffset, null);
+  assert.equal(redditPlayers[0].direct, 'https://packaged-media.redd.it/xyz/pb/m2-res_720p.mp4');
+  assert.equal(redditPlayers[0].directVariants.length, 1);
+
+  // 2. Instagram Stories -> pillOffset { top: 54, right: 12 }
+  const storyDoc = makeDocument({title: 'Alice Story'});
+  const storyWrap = makeNode({tag: 'div', parent: storyDoc.body, ownerDocument: storyDoc});
+  makeNode({
+    tag: 'video',
+    attrs: {poster: 'https://scontent.cdninstagram.com/v/story_123456789.jpg'},
+    parent: storyWrap,
+    ownerDocument: storyDoc,
+    extra: {paused: false, ended: false}
+  });
+  const storyPlayers = visibleSocialPlayers(storyDoc, 'https://www.instagram.com/stories/alice/3399123456789012345/', view);
+  assert.equal(storyPlayers.length, 1);
+  assert.deepEqual(storyPlayers[0].pillOffset, {top: 54, right: 12});
+  assert.equal(storyPlayers[0].postId, '3399123456789012345');
+
+  // 3. Vertical Reels / TikTok For You poster thumbnail match against observed posts
+  const reelsDoc = makeDocument({title: 'Instagram Reels'});
+  const reelOuter = makeNode({tag: 'div', parent: reelsDoc.body, ownerDocument: reelsDoc});
+  const reelInner = makeNode({tag: 'div', parent: reelOuter, ownerDocument: reelsDoc});
+  makeNode({tag: 'div', attrs: {role: 'button'}, parent: reelOuter, ownerDocument: reelsDoc}); // click shield sibling!
+  makeNode({
+    tag: 'video',
+    attrs: {poster: 'https://scontent-iad3-1.cdninstagram.com/v/t51/99887766_112233_n.jpg?oh=111'},
+    parent: reelInner,
+    ownerDocument: reelsDoc,
+    extra: {paused: false, ended: false}
+  });
+  const observedReels = {
+    posts: [{
+      site: 'instagram',
+      id: 'C8reelMatch',
+      code: 'C8reelMatch',
+      pageUrl: 'https://www.instagram.com/reel/C8reelMatch/',
+      index: 1,
+      thumbnail: 'https://scontent-lax3-2.cdninstagram.com/v/t51/99887766_112233_n.jpg?oh=222',
+      variants: [{videoUrl: 'https://scontent.cdninstagram.com/v/reel.mp4', quality: 1080, format: 'mp4'}]
+    }]
+  };
+  const reelPlayers = visibleSocialPlayers(reelsDoc, 'https://www.instagram.com/reels/', view, observedReels);
+  assert.equal(reelPlayers.length, 1);
+  assert.equal(reelPlayers[0].postId, 'C8reelMatch');
+  assert.equal(reelPlayers[0].overlayHost, reelOuter, 'overlayHost must step above click-shield sibling');
+
+  // 4. Instagram Carousel slide index resolution
+  const carDoc = makeDocument({title: 'IG Feed'});
+  const article = makeNode({tag: 'article', parent: carDoc.body, ownerDocument: carDoc});
+  makeNode({tag: 'a', attrs: {href: '/p/C8carou12/'}, parent: article, ownerDocument: carDoc});
+  const ul = makeNode({tag: 'ul', parent: article, ownerDocument: carDoc});
+  makeNode({tag: 'li', parent: ul, ownerDocument: carDoc}); // slide 1 photo
+  const li2 = makeNode({tag: 'li', parent: ul, ownerDocument: carDoc}); // slide 2 video
+  makeNode({
+    tag: 'video',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/slide2.mp4'},
+    parent: li2,
+    ownerDocument: carDoc,
+    extra: {currentSrc: 'https://scontent.cdninstagram.com/v/slide2.mp4', paused: false, ended: false}
+  });
+  const carPlayers = visibleSocialPlayers(carDoc, 'https://www.instagram.com/', view);
+  assert.equal(carPlayers.length, 1);
+  assert.equal(carPlayers[0].index, 2);
+  assert.equal(carPlayers[0].pageUrl, 'https://www.instagram.com/p/C8carou12/?img_index=2');
+
+  // 5. LinkedIn feed card with data-urn & data-sources
+  const liDoc = makeDocument({title: 'LinkedIn Feed'});
+  const liCard = makeNode({
+    tag: 'div',
+    attrs: {'data-urn': 'urn:li:activity:7189012345678901234'},
+    parent: liDoc.body,
+    ownerDocument: liDoc
+  });
+  makeNode({
+    tag: 'video',
+    attrs: {
+      'data-sources': JSON.stringify([{src: 'https://dms.licdn.com/playlist/vid/v2/D4E/mp4-720p/0/1', type: 'video/mp4'}])
+    },
+    parent: liCard,
+    ownerDocument: liDoc,
+    extra: {paused: true, ended: false}
+  });
+  const liPlayers = visibleSocialPlayers(liDoc, 'https://www.linkedin.com/feed/', view);
+  assert.equal(liPlayers.length, 1);
+  assert.equal(liPlayers[0].site, 'linkedin');
+  assert.equal(liPlayers[0].postId, '7189012345678901234');
+  assert.equal(liPlayers[0].directVariants.length, 1);
+
+  // 6. socialDetector contract check
+  assert.equal(Object.isFrozen(socialDetector), true);
+  assert.equal(socialDetector.id, 'social');
+  assert.equal(typeof socialDetector.matches, 'function');
+  assert.equal(typeof socialDetector.collect, 'function');
+  assert.equal(socialDetector.install, installSocialDetection);
+  assert.equal(socialDetector.matches('https://www.instagram.com/reel/C8abc123/'), true);
+  assert.equal(socialDetector.matches('https://x.com/alice/status/1'), false);
+  assert.equal(socialDetector.collect(liDoc, 'https://www.linkedin.com/feed/', {view}).length, 1);
+});
+
+test('src/pages/socialMain/index.js captures SSR, fetch NDJSON, XHR, history navigation, enforces LRU 96, and never leaks cookies/headers/tokens', async () => {
+  const code = fs.readFileSync(path.join(repoRoot, 'src/pages/socialMain/index.js'), 'utf8');
+  assert.doesNotMatch(code, /\bdocument\.cookie\b/, 'socialMain must never access document.cookie');
+  assert.doesNotMatch(code, /\bsetRequestHeader\b|\bgetResponseHeader\b|\bgetAllResponseHeaders\b/, 'socialMain must never inspect XHR headers');
+
+  const listeners = new Map();
+  const dispatched = [];
+  const ssrScript = {
+    nodeType: 1,
+    tagName: 'SCRIPT',
+    id: '',
+    getAttribute: name => (name === 'type' ? 'application/json' : null),
+    hasAttribute: name => name === 'data-sjs',
+    textContent: JSON.stringify({
+      data: {
+        secretToken: 'TOP_SECRET_AUTH_TOKEN',
+        node: {
+          id: '10000001',
+          title: {text: 'SSR Video'},
+          browser_native_hd_url: 'https://video.xx.fbcdn.net/v/ssr_hd.mp4'
+        }
+      }
+    })
+  };
+  const doc = {
+    readyState: 'complete',
+    documentElement: {},
+    querySelectorAll: () => [ssrScript],
+    addEventListener: (type, fn) => {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(fn);
+    },
+    dispatchEvent: event => {
+      dispatched.push(event);
+      for (const fn of listeners.get(event.type) || []) fn(event);
+      return true;
+    }
+  };
+
+  class FakeXHR {
+    open(method, url) { this._url = url; }
+    addEventListener(type, fn) { this._onLoad = type === 'load' ? fn : this._onLoad; }
+    trigger(status, text) {
+      this.status = status;
+      this.responseType = 'text';
+      this.responseText = text;
+      this._onLoad?.();
+    }
+  }
+
+  const fakeFetch = async () => ({
+    ok: true,
+    clone: () => ({
+      text: async () => [
+        'for (;;);{"secret_cookie":"DO_NOT_LEAK","data":{"id":"20000002","browser_native_hd_url":"https://video.xx.fbcdn.net/v/fetch_hd.mp4"}}',
+        '{"data":{"id":"20000002","browser_native_sd_url":"https://video.xx.fbcdn.net/v/fetch_sd.mp4"}}'
+      ].join('\n')
+    })
+  });
+
+  const historyObj = {pushState() {}, replaceState() {}};
+  const sandbox = {
+    location: {hostname: 'www.facebook.com', href: 'https://www.facebook.com/watch/'},
+    document: doc,
+    window: null,
+    history: historyObj,
+    XMLHttpRequest: FakeXHR,
+    CustomEvent: class CustomEvent { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    Event: class Event { constructor(type) { this.type = type; } },
+    URL,
+    atob,
+    JSON,
+    Map,
+    Set,
+    WeakSet,
+    Reflect,
+    Promise,
+    Object,
+    Array,
+    Number,
+    String,
+    Boolean,
+    Math
+  };
+  sandbox.window = {fetch: fakeFetch};
+
+  vm.runInNewContext(code, sandbox);
+
+  // SSR capture published immediately
+  const ssrEvents = dispatched.filter(e => e.type === 'mediaflow:social:media');
+  assert.ok(ssrEvents.length >= 1);
+  assert.ok(!ssrEvents[0].detail.includes('TOP_SECRET_AUTH_TOKEN'), 'raw tokens must never be forwarded');
+  const ssrParsed = JSON.parse(ssrEvents[0].detail);
+  assert.equal(ssrParsed.posts[0].id, '10000001');
+  assert.equal(ssrParsed.posts[0].variants[0].videoUrl, 'https://video.xx.fbcdn.net/v/ssr_hd.mp4');
+
+  // Fetch NDJSON capture merges HD + SD and strips secret fields
+  await sandbox.window.fetch('https://www.facebook.com/api/graphql/', {headers: {Authorization: 'Bearer SECRET'}});
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const afterFetch = dispatched.filter(e => e.type === 'mediaflow:social:media').at(-1);
+  assert.ok(!afterFetch.detail.includes('DO_NOT_LEAK') && !afterFetch.detail.includes('Bearer SECRET'));
+  const fetchPosts = JSON.parse(afterFetch.detail).posts;
+  const fetchedRec = fetchPosts.find(p => p.id === '20000002');
+  assert.ok(fetchedRec);
+  assert.equal(fetchedRec.variants.length, 2);
+
+  // XHR capture + LRU eviction (> 96 entries)
+  const xhr = new FakeXHR();
+  xhr.open('POST', 'https://www.facebook.com/api/graphql/');
+  const many = Array.from({length: 110}, (_, i) => ({
+    id: String(30000000 + i),
+    browser_native_hd_url: `https://video.xx.fbcdn.net/v/vid_${i}.mp4`
+  }));
+  xhr.trigger(200, JSON.stringify({items: many}));
+
+  // Request specific oldest evicted ID vs newest retained ID
+  doc.dispatchEvent(new sandbox.CustomEvent('mediaflow:social:request', {
+    detail: JSON.stringify({postIds: ['10000001', '30000109']})
+  }));
+  const afterReq = JSON.parse(dispatched.filter(e => e.type === 'mediaflow:social:media').at(-1).detail).posts;
+  assert.ok(afterReq.some(p => p.id === '30000109'), 'newest LRU entry must be retained');
+  assert.ok(!afterReq.some(p => p.id === '10000001'), 'evicted entry past 96 LRU cap must be dropped');
+
+  // History navigation emits mediaflow:social:navigate
+  historyObj.pushState({}, '', '/watch/?v=20000002');
+  assert.ok(dispatched.some(e => e.type === 'mediaflow:social:navigate'));
+
+  // Hostname guard: non-social host must not wrap fetch or listen
+  let nonSocialFetchWrapped = false;
+  const origNonSocialFetch = async () => ({ok: true});
+  const nonSocialSandbox = {
+    location: {hostname: 'example.com', href: 'https://example.com/'},
+    document: {readyState: 'complete', addEventListener() { nonSocialFetchWrapped = true; }, querySelectorAll: () => []},
+    window: {fetch: origNonSocialFetch},
+    history: {pushState() {}, replaceState() {}},
+    XMLHttpRequest: FakeXHR
+  };
+  vm.runInNewContext(code, nonSocialSandbox);
+  assert.equal(nonSocialSandbox.window.fetch, origNonSocialFetch);
+  assert.equal(nonSocialFetchWrapped, false);
+});
+
+test('visibleSocialPlayers supports Facebook Stories pillOffset, TikTok item cards, Pinterest pins, and shortlink HTML canonical resolution', () => {
+  const view = makeView();
+
+  // Facebook Stories pillOffset
+  const fbStoryDoc = makeDocument({title: 'FB Story'});
+  const fbWrap = makeNode({tag: 'div', parent: fbStoryDoc.body, ownerDocument: fbStoryDoc});
+  makeNode({tag: 'video', parent: fbWrap, ownerDocument: fbStoryDoc, extra: {paused: false, ended: false}});
+  const fbStories = visibleSocialPlayers(fbStoryDoc, 'https://www.facebook.com/stories/1234567890/', view);
+  assert.equal(fbStories.length, 1);
+  assert.deepEqual(fbStories[0].pillOffset, {top: 54, right: 12});
+
+  // TikTok feed card [data-e2e*="item"]
+  const ttDoc = makeDocument({title: 'TikTok'});
+  const ttCard = makeNode({tag: 'div', attrs: {'data-e2e': 'recommend-list-item-container'}, parent: ttDoc.body, ownerDocument: ttDoc});
+  makeNode({tag: 'a', attrs: {href: '/@alice/video/7350000000000000001'}, parent: ttCard, ownerDocument: ttDoc});
+  makeNode({
+    tag: 'video',
+    attrs: {src: 'https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/clip/?mime_type=video_mp4'},
+    parent: ttCard,
+    ownerDocument: ttDoc,
+    extra: {currentSrc: 'https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/clip/?mime_type=video_mp4', paused: false, ended: false}
+  });
+  const ttPlayers = visibleSocialPlayers(ttDoc, 'https://www.tiktok.com/foryou', view);
+  assert.equal(ttPlayers.length, 1);
+  assert.equal(ttPlayers[0].site, 'tiktok');
+  assert.equal(ttPlayers[0].postId, '7350000000000000001');
+  assert.equal(ttPlayers[0].directVariants.length, 1);
+
+  // Pinterest card [data-test-id="pin"]
+  const pinDoc = makeDocument({title: 'Pinterest'});
+  const pinCard = makeNode({tag: 'div', attrs: {'data-test-id': 'pin', 'data-test-pin-id': '987654321012345'}, parent: pinDoc.body, ownerDocument: pinDoc});
+  makeNode({
+    tag: 'video',
+    attrs: {src: 'https://v1.pinimg.com/videos/mc/720p/aa/bb/clip.mp4'},
+    parent: pinCard,
+    ownerDocument: pinDoc,
+    extra: {currentSrc: 'https://v1.pinimg.com/videos/mc/720p/aa/bb/clip.mp4', paused: false, ended: false}
+  });
+  const pinPlayers = visibleSocialPlayers(pinDoc, 'https://www.pinterest.com/', view);
+  assert.equal(pinPlayers.length, 1);
+  assert.equal(pinPlayers[0].site, 'pinterest');
+  assert.equal(pinPlayers[0].postId, '987654321012345');
+
+  // Shortlink HTML canonical resolution (fb.watch -> /watch/?v=...)
+  const shortHtml = `<html><head><link rel="canonical" href="https://www.facebook.com/watch/?v=444555666777"></head><script type="application/json" data-sjs>{"id":"444555666777","browser_native_hd_url":"https://video.xx.fbcdn.net/v/short_hd.mp4"}</script></html>`;
+  const shortVideos = extractSocialMediaFromHtml(shortHtml, 'https://fb.watch/sHoRt123/');
+  assert.equal(shortVideos.length, 1);
+  assert.equal(shortVideos[0].videoUrl, 'https://video.xx.fbcdn.net/v/short_hd.mp4');
+});
+
+test('installSocialDetection bridges socialMain events, reports viewport snapshots, and scopes network snapshot to single-video pages', async () => {
+  const prev = {
+    location: Object.getOwnPropertyDescriptor(globalThis, 'location'),
+    document: Object.getOwnPropertyDescriptor(globalThis, 'document'),
+    window: Object.getOwnPropertyDescriptor(globalThis, 'window'),
+    chrome: Object.getOwnPropertyDescriptor(globalThis, 'chrome'),
+    matchMedia: Object.getOwnPropertyDescriptor(globalThis, 'matchMedia'),
+    getComputedStyle: Object.getOwnPropertyDescriptor(globalThis, 'getComputedStyle'),
+    MutationObserver: Object.getOwnPropertyDescriptor(globalThis, 'MutationObserver'),
+    CustomEvent: Object.getOwnPropertyDescriptor(globalThis, 'CustomEvent')
+  };
+
+  const docListeners = new Map();
+  const winListeners = new Map();
+  const requests = [];
+  const doc = makeDocument({title: 'Instagram Reel'});
+  doc.documentElement.ownerDocument = doc;
+  doc.addEventListener = (type, fn) => {
+    if (!docListeners.has(type)) docListeners.set(type, []);
+    docListeners.get(type).push(fn);
+  };
+  doc.dispatchEvent = event => {
+    if (event.type === 'mediaflow:social:request') requests.push(JSON.parse(event.detail));
+    for (const fn of docListeners.get(event.type) || []) fn(event);
+    return true;
+  };
+  doc.createElement = tag => {
+    const el = makeNode({tag, ownerDocument: doc});
+    el.style = {
+      _map: new Map(),
+      getPropertyValue: k => el.style._map.get(k) || '',
+      setProperty: (k, v) => el.style._map.set(k, v),
+      removeProperty: k => el.style._map.delete(k)
+    };
+    el.classList = {
+      _set: new Set(),
+      add: c => el.classList._set.add(c),
+      remove: c => el.classList._set.delete(c),
+      contains: c => el.classList._set.has(c)
+    };
+    el.setAttribute = (k, v) => { el._attrs[k] = String(v); };
+    el.removeAttribute = k => { delete el._attrs[k]; };
+    el.toggleAttribute = (k, force) => { if (force) el._attrs[k] = ''; else delete el._attrs[k]; };
+    el.append = (...nodes) => {
+      for (const n of nodes) {
+        if (typeof n === 'object' && n) { n.parentElement = el; el._children.push(n); }
+      }
+    };
+    el.insertBefore = (child) => { child.parentElement = el; el._children.push(child); return child; };
+    el.insertAdjacentHTML = () => {};
+    el.replaceChildren = () => { el._children = []; };
+    el.remove = () => {};
+    el.addEventListener = () => {};
+    el.hidePopover = () => {};
+    return el;
+  };
+  doc.createElementNS = (_ns, tag) => doc.createElement(tag);
+  doc.body.classList = {
+    _set: new Set(),
+    add: c => doc.body.classList._set.add(c),
+    remove: c => doc.body.classList._set.delete(c),
+    contains: c => doc.body.classList._set.has(c)
+  };
+  doc.body.append = (...nodes) => {
+    for (const n of nodes) if (typeof n === 'object' && n) { n.parentElement = doc.body; doc.body._children.push(n); }
+  };
+  doc.body.insertBefore = (child) => { child.parentElement = doc.body; doc.body._children.push(child); return child; };
+  doc.documentElement.append = () => {};
+  doc.documentElement.querySelector = () => null;
+  doc.documentElement.clientWidth = 1280;
+
+  const wrap = makeNode({tag: 'div', parent: doc.body, ownerDocument: doc});
+  wrap.classList = {
+    _set: new Set(),
+    add: c => wrap.classList._set.add(c),
+    remove: c => wrap.classList._set.delete(c),
+    contains: c => wrap.classList._set.has(c)
+  };
+  wrap.append = (...nodes) => {
+    for (const n of nodes) if (typeof n === 'object' && n) { n.parentElement = wrap; wrap._children.push(n); }
+  };
+  wrap.insertBefore = (child) => { child.parentElement = wrap; wrap._children.push(child); return child; };
+  wrap.clientTop = 0; wrap.clientLeft = 0; wrap.clientWidth = 640; wrap.scrollTop = 0; wrap.scrollLeft = 0;
+
+  makeNode({
+    tag: 'video',
+    attrs: {poster: 'https://scontent.cdninstagram.com/v/t51/11223344_556677_n.jpg'},
+    parent: wrap,
+    ownerDocument: doc,
+    extra: {paused: false, ended: false}
+  });
+
+  const view = makeView();
+  view.addEventListener = (type, fn) => {
+    if (!winListeners.has(type)) winListeners.set(type, []);
+    winListeners.get(type).push(fn);
+  };
+  const reelUrl = 'https://www.instagram.com/reel/C8detect1/';
+
+  try {
+    Object.defineProperty(globalThis, 'location', {configurable: true, value: {href: reelUrl, hostname: 'www.instagram.com'}});
+    Object.defineProperty(globalThis, 'document', {configurable: true, value: doc});
+    Object.defineProperty(globalThis, 'window', {configurable: true, value: view});
+    Object.defineProperty(globalThis, 'matchMedia', {configurable: true, value: () => ({matches: true})});
+    Object.defineProperty(globalThis, 'getComputedStyle', {configurable: true, value: view.getComputedStyle});
+    Object.defineProperty(globalThis, 'MutationObserver', {configurable: true, value: class { observe() {} disconnect() {} }});
+    Object.defineProperty(globalThis, 'CustomEvent', {configurable: true, value: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } }});
+    Object.defineProperty(globalThis, 'chrome', {
+      configurable: true,
+      value: {
+        runtime: {
+          id: 'test-ext',
+          onMessage: {addListener() {}},
+          sendMessage: async msg => {
+            if (msg.type === 'media-detection-snapshot') {
+              return {
+                pageUrl: reelUrl,
+                videoInfos: [
+                  {videoUrl: 'https://scontent.cdninstagram.com/v/t50/net_720.mp4', format: 'mp4', quality: 720},
+                  {videoUrl: 'https://ads.evil.test/track.mp4', format: 'mp4', quality: 1080}
+                ]
+              };
+            }
+            return {ok: false, error: 'offline'};
+          }
+        },
+        storage: {local: {get: async () => ({})}, onChanged: {addListener() {}}}
+      }
+    });
+
+    let updates = 0;
+    const detector = installSocialDetection(() => { updates++; });
+    assert.ok(detector);
+    assert.ok(requests.length >= 1);
+    assert.deepEqual(requests[0].postIds, ['C8detect1']);
+
+    // Feed observed socialMain payload over the bridge
+    doc.dispatchEvent(new globalThis.CustomEvent('mediaflow:social:media', {
+      detail: JSON.stringify({
+        posts: [{
+          site: 'instagram',
+          id: 'C8detect1',
+          code: 'C8detect1',
+          pageUrl: reelUrl,
+          index: 1,
+          title: 'Observed Reel',
+          thumbnail: 'https://scontent.cdninstagram.com/v/t51/11223344_556677_n.jpg',
+          variants: [{videoUrl: 'https://scontent.cdninstagram.com/v/t50/api_1080.mp4', quality: 1080, format: 'mp4'}]
+        }]
+      })
+    }));
+    await new Promise(resolve => setTimeout(resolve, 140));
+
+    const snap = detector.snapshot();
+    assert.equal(snap.site, 'instagram');
+    assert.equal(snap.viewport, true);
+    assert.equal(snap.pageUrl, reelUrl);
+    assert.equal(snap.videoInfos.length, 2, 'must merge observed API 1080p + single-post network 720p and reject foreign ads.evil.test');
+    assert.deepEqual(snap.videoInfos.map(v => v.quality), [1080, 720]);
+    assert.ok(updates >= 2);
+  } finally {
+    for (const [k, desc] of Object.entries(prev)) {
+      if (desc) Object.defineProperty(globalThis, k, desc);
+      else delete globalThis[k];
+    }
+  }
+});
