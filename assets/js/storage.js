@@ -56,7 +56,8 @@ export function sanitizeSubdir(value) {
   if(clean.length<=200)return clean;const truncated=clean.slice(0,200),last=truncated.lastIndexOf('/');return last>0?truncated.slice(0,last):truncated;
 }
 export const withSubdir=(name,subdir) => sanitizeSubdir(subdir) ? `${sanitizeSubdir(subdir)}/${name}` : name;
-const defaults={downloadSubdir:'',useChannelFolder:true,maxConcurrentTasks:6,maxPendingTasks:0,showThumbnails:true,outputFormat:'mp4'};
+export const normalizeTheme = value => (value === 'light' || value === 'system' ? value : 'dark');
+const defaults={downloadSubdir:'',useChannelFolder:true,maxConcurrentTasks:6,maxPendingTasks:0,showThumbnails:true,outputFormat:'mp4',theme:'dark'};
 const settings=createStorage('download-settings',defaults,{storageType:'local',liveUpdate:true});
 export const settingsStorage={...settings,
   async setDownloadSubdir(value) { const next=sanitizeSubdir(value);await settings.set(old => ({...defaults,...old,downloadSubdir:next}));return next; },
@@ -65,7 +66,8 @@ export const settingsStorage={...settings,
   async getMaxConcurrentTasks() { return normalizeQueueLimit((await settings.get()).maxConcurrentTasks); },
   async setMaxPendingTasks(value) { const next=normalizePendingLimit(value);await settings.set(old => ({...defaults,...old,maxPendingTasks:next}));return next; },
   async setOutputFormat(value) {const next=value==='source'?'source':'mp4';await settings.set(old=>({...defaults,...old,outputFormat:next}));return next;},
-  async setShowThumbnails(value) { const next=!!value;await settings.set(old => ({...defaults,...old,showThumbnails:next}));return next; }
+  async setShowThumbnails(value) { const next=!!value;await settings.set(old => ({...defaults,...old,showThumbnails:next}));return next; },
+  async setTheme(value) { const next=normalizeTheme(value);await settings.set(old => ({...defaults,...old,theme:next}));return next; }
 };
 export const getUseChannelFolder=value => value?.useChannelFolder!==false;
 export const getDownloadSubdir=async () => sanitizeSubdir((await settingsStorage.get()).downloadSubdir);

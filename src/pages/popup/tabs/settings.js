@@ -20,7 +20,10 @@ export function renderSettingsTab() {
         </div>
       </section>
       <section class="settings-section" aria-labelledby="settings-display-title"><div class="settings-section-heading">${icon('image')}<h2 id="settings-display-title">Display</h2></div>
-        <div class="settings-panel"><div class="setting-card-row"><div class="setting-label-col"><span class="setting-title">Video thumbnails</span><span class="setting-desc">Show previews in downloads, your library and history.</span></div><button type="button" class="modern-switch ${state.showThumbnails ? 'checked' : ''}" id="toggle-thumbnails" role="switch" aria-checked="${state.showThumbnails}" aria-label="Show thumbnails"><span class="modern-switch-thumb"></span></button></div></div>
+        <div class="settings-panel">
+          <div class="setting-card-row"><div class="setting-label-col"><label class="setting-title" for="theme-select">Theme</label><span class="setting-desc">Switch between Dark, Light, or follow your system appearance.</span></div><select id="theme-select" class="profile-quality-select" aria-label="Theme"><option value="dark" ${state.theme === 'dark' ? 'selected' : ''}>Dark</option><option value="light" ${state.theme === 'light' ? 'selected' : ''}>Light</option><option value="system" ${state.theme === 'system' ? 'selected' : ''}>System</option></select></div>
+          <div class="setting-card-row"><div class="setting-label-col"><span class="setting-title">Video thumbnails</span><span class="setting-desc">Show previews in downloads, your library and history.</span></div><button type="button" class="modern-switch ${state.showThumbnails ? 'checked' : ''}" id="toggle-thumbnails" role="switch" aria-checked="${state.showThumbnails}" aria-label="Show thumbnails"><span class="modern-switch-thumb"></span></button></div>
+        </div>
       </section>
     </div>`;
 }
