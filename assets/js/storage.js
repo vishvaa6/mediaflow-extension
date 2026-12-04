@@ -36,12 +36,13 @@ const queue=createStorage('downloadQueueState',{tasks:[]},{storageType:'local',l
 export const queueStorage={...queue,
   async enqueue(value) {
     const id=`${Date.now()}-${Math.random().toString(36).slice(2,8)}`;
-    const url=String(value.url || '').trim(),raw=String(value.format || '').toLowerCase();
+    const url=String(value.url || '').trim(),raw=String(value.format || '').toLowerCase().trim();
     const hls=raw==='hls'||raw==='m3u8'||/\.m3u8(?:[?#]|$)|\/hls\//i.test(url);
-    const format=!url && value.pageUrl?'pending':hls?'m3u8':raw==='webm'?'webm':'mp4';
+    const img=raw==='jpeg'?'jpg':(raw==='jpg'||raw==='webp'||raw==='png'?raw:'');
+    const format=!url && value.pageUrl?'pending':hls?'m3u8':img?img:raw==='webm'?'webm':'mp4';
     const task={id,url,format,fileName:value.fileName || '',quality:value.quality,pageUrl:value.pageUrl,headers:value.headers,
       title:value.title || value.fileName || '',thumbnail:value.thumbnail || '',thumbnails:value.thumbnails || [],creator:value.creator || '',
-      batchId:value.batchId,batchProfileKey:value.batchProfileKey,outputFormat:value.outputFormat==='mp4'?'mp4':'source',
+      batchId:value.batchId,batchProfileKey:value.batchProfileKey,outputFormat:img?'source':(value.outputFormat==='mp4'?'mp4':'source'),
       status:'queued',phase:'queued',retryCount:0,createdAt:Date.now(),progress:0,finishNum:0,targetSegment:hls?0:1,errorNum:0,
       opfsCacheFileName:`vd-ext-${id.replace(/[^a-zA-Z0-9_-]/g,'_')}.${hls?'ts':format}`};
     await queue.set(current => ({tasks:[...current.tasks,task]}));return id;

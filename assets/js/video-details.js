@@ -127,7 +127,7 @@ export function qualityNumber(value) {
   return Number(String(displayed || '').match(/\d+/)?.[0]) || Infinity;
 }
 export function sortQualities(videos) {
-  const rank = video => /^(mp4|webm)$/i.test(video.format || '') ? 0 : 1;
+  const rank = video => /^(mp4|webm)$/i.test(video.format || '') ? 0 : /^(jpe?g|webp|png)$/i.test(video.format || '') ? 1 : 2;
   return [...videos].sort((a,b) => qualityNumber(a.quality)-qualityNumber(b.quality) || rank(a)-rank(b));
 }
 export function getVideoMetadata(doc, baseUrl) {

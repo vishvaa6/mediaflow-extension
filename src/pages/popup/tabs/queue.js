@@ -1,7 +1,7 @@
 import {icon} from '../../../../assets/js/icons.js';
 import {isXPage} from '../../../../assets/js/x-media.js';
 import {isMissavPage} from '../../../../assets/js/missav-media.js';
-import {isViewportManagedSite, socialPlatform, socialPlatformLabel} from '../../../../assets/js/social-media.js';
+import {isViewportManagedSite, isStoryImageFormat, socialPlatform, socialPlatformLabel} from '../../../../assets/js/social-media.js';
 import {
   state,
   queuePageSize,
@@ -38,14 +38,17 @@ function renderTaskCard(task) {
   const canOpenSource = isError && isSourceRefreshError(task) && hasOpenablePageUrl(task);
   const progress = Math.max(0, Math.min(100, Math.round(task.progress || 0)));
   const removeLabel = isActive ? 'Cancel download' : 'Remove from queue';
+  const taskIsImage = isStoryImageFormat(task.outputExtension || task.format);
   const formatLabel = (
     task.outputReady
       ? task.outputExtension || task.format
-      : task.outputFormat === 'mp4'
-        ? 'MP4 preferred'
-        : task.format === 'pending'
-          ? 'Source'
-          : task.format || 'Source'
+      : taskIsImage
+        ? (String(task.format || '').toLowerCase() === 'jpeg' ? 'jpg' : task.format)
+        : task.outputFormat === 'mp4'
+          ? 'MP4 preferred'
+          : task.format === 'pending'
+            ? 'Source'
+            : task.format || 'Source'
   ).toUpperCase();
 
   return `
@@ -111,12 +114,13 @@ function renderTaskCard(task) {
 function renderDetectedView(queuedUrls) {
   const socialSite = socialPlatform(state.activePageUrl);
   const socialLabel = socialSite ? socialPlatformLabel(socialSite) : '';
+  const isStoryPage = Boolean(socialSite && /\/(?:stories|story)\//i.test(state.activePageUrl));
   const sectionTitle = isXPage(state.activePageUrl)
     ? 'Visible X videos'
     : isMissavPage(state.activePageUrl)
       ? 'Visible MissAV videos'
       : socialLabel
-        ? `Visible ${socialLabel} videos`
+        ? (isStoryPage ? `Visible ${socialLabel} stories` : `Visible ${socialLabel} videos`)
         : 'Detected video';
 
   return `
@@ -143,10 +147,16 @@ function renderDetectedView(queuedUrls) {
         <div class="qualities-list">
           ${state.detectedVideos.map((video, idx) => {
             const isAlreadyQueued = queuedUrls.has(video.videoUrl);
-            const qualDisplay = Array.isArray(video.quality) ? video.quality[0] : (video.quality || 'Auto');
             const fmtDisplay = normalizeFormat(video.format, video.videoUrl);
+            const isImage = isStoryImageFormat(fmtDisplay);
+            const rawQual = Array.isArray(video.quality) ? video.quality[0] : video.quality;
+            const qualDisplay = rawQual && rawQual !== 'Auto' ? rawQual : (isImage ? 'Photo' : 'Auto');
+            const badgeText = isImage ? fmtDisplay.toUpperCase() : fmtDisplay;
+            const actionFormat = isImage
+              ? fmtDisplay.toUpperCase()
+              : (state.outputFormat === 'mp4' ? (fmtDisplay === 'webm' ? 'WebM' : 'MP4') : '');
             const heading = isViewportManagedSite(video.site) && (!idx || state.detectedVideos[idx - 1].pageUrl !== video.pageUrl)
-              ? `<div class="x-video-heading" data-video-page="${escapeHtml(video.pageUrl)}" ${video.site === 'x' ? `data-x-video-page="${escapeHtml(video.pageUrl)}"` : ''}><span title="${escapeHtml(video.title)}">${escapeHtml(video.title || 'Video')}</span>${downloadedLabel(video.pageUrl, video.videoUrl)}</div>`
+              ? `<div class="x-video-heading" data-video-page="${escapeHtml(video.pageUrl)}" ${video.site === 'x' ? `data-x-video-page="${escapeHtml(video.pageUrl)}"` : ''}><span title="${escapeHtml(video.title)}">${escapeHtml(video.title || (isImage ? 'Story' : 'Video'))}</span>${downloadedLabel(video.pageUrl, video.videoUrl)}</div>`
               : '';
 
             return `
@@ -154,10 +164,10 @@ function renderDetectedView(queuedUrls) {
               <div class="quality-row">
                 <div class="quality-info">
                   <span class="quality-badge">${escapeHtml(qualDisplay)}</span>
-                  <span class="format-badge">${escapeHtml(fmtDisplay)}</span>
+                  <span class="format-badge">${escapeHtml(badgeText)}</span>
                 </div>
                 <button type="button" class="btn-download-action" data-download-index="${idx}" ${isAlreadyQueued ? 'disabled' : ''}>
-                  ${isAlreadyQueued ? icon('check') + ' In Queue' : icon('download') + ' ' + t('popupActionDownload') + (state.outputFormat === 'mp4' ? ' ' + (fmtDisplay === 'webm' ? 'WebM' : 'MP4') : '')}
+                  ${isAlreadyQueued ? icon('check') + ' In Queue' : icon('download') + ' ' + t('popupActionDownload') + (actionFormat ? ' ' + actionFormat : '')}
                 </button>
               </div>
             `;

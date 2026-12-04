@@ -90,7 +90,7 @@ export function decodeHtmlEntities(str) {
 export function cleanFileName(str, useFolder = true) {
   if (!str) return 'video';
   let s = decodeHtmlEntities(String(str)).trim();
-  s = s.replace(/\.(mp4|m4v|webm|mkv|mov|ts|m3u8)$/i, '');
+  s = s.replace(/\.(mp4|m4v|webm|mkv|mov|ts|m3u8|jpe?g|webp|png)$/i, '');
 
   const parts = s.split(/[\/\\]+/).map(part => {
     const p = part
@@ -124,6 +124,15 @@ export function normalizeFormat(format, url) {
   }
   if (fmt === 'webm' || u.includes('.webm')) {
     return 'webm';
+  }
+  if (fmt === 'jpg' || fmt === 'jpeg' || (!fmt && /\.jpe?g(?:[?#]|$)/i.test(u))) {
+    return 'jpg';
+  }
+  if (fmt === 'webp' || (!fmt && /\.webp(?:[?#]|$)/i.test(u))) {
+    return 'webp';
+  }
+  if (fmt === 'png' || (!fmt && /\.png(?:[?#]|$)/i.test(u))) {
+    return 'png';
   }
   return 'mp4';
 }

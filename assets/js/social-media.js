@@ -77,6 +77,8 @@ const THUMBNAIL_CDN_RULES = Object.freeze({
 
 const PINTEREST_HOST_RE = /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|co\.[a-z]{2}|com\.[a-z]{2}|[a-z]{2})$/i;
 const BLOCKED_MEDIA_EXT_RE = /\.(?:ts|m4s|mpd|m4a|mp3|aac|ogg|opus|wav|flac|jpe?g|png|webp|avif|gif|svg|ico|vtt|srt|css|js|mjs|html|htm|json|xml|txt|woff2?|ttf|otf)$/i;
+const BLOCKED_IMAGE_EXT_RE = /\.(?:svg|html?|xhtml|xml|js|mjs|cjs|css|json|txt|ico|vtt|srt|mp4|webm|m3u8|mpd|ts|m4s|m4a|mp3|aac|ogg|opus|wav|flac|woff2?|ttf|otf|pdf|zip)$/i;
+const STORY_IMAGE_FORMATS = new Set(['jpg', 'jpeg', 'webp', 'png']);
 const AUDIO_ONLY_PATH_RE = /(?:^|[/_.-])(?:dash_?audio|cmaf_?audio|audio_?only|audio_?\d+k?)(?:[/_.-]|$)|(?:^|\/)audio(?:\/|$)/i;
 const REDDIT_DASH_VIDEO_ONLY_RE = /^\/[^/]+\/(?:DASH|CMAF)_\d+\.mp4$/i;
 const IG_SHORTCODE_ALPHABET = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_';
@@ -163,8 +165,39 @@ export function socialPost(value) {
   const path = url.pathname;
 
   if (site === 'instagram') {
+    const highlightStory = path.match(/^\/stories\/highlights\/(\d+)\/(\d+)\/?$/i);
+    if (highlightStory) {
+      const [, bucketId, id] = highlightStory;
+      return {
+        site,
+        id,
+        code: id,
+        bucketId,
+        user: '',
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.instagram.com/stories/highlights/${bucketId}/${id}/`,
+        key: `instagram:story:${id}`
+      };
+    }
+    const highlightBucket = path.match(/^\/stories\/highlights\/(\d+)\/?$/i);
+    if (highlightBucket) {
+      const bucketId = highlightBucket[1];
+      return {
+        site,
+        id: bucketId,
+        code: bucketId,
+        bucketId,
+        user: '',
+        isBucket: true,
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.instagram.com/stories/highlights/${bucketId}/`,
+        key: `instagram:story:highlight:${bucketId}`
+      };
+    }
     const story = path.match(/^\/stories\/([A-Za-z0-9._-]+)\/(\d+)\/?$/);
-    if (story) {
+    if (story && story[1].toLowerCase() !== 'highlights') {
       const [, user, id] = story;
       return {
         site,
@@ -175,6 +208,22 @@ export function socialPost(value) {
         kind: 'story',
         pageUrl: `https://www.instagram.com/stories/${user}/${id}/`,
         key: `instagram:story:${id}`
+      };
+    }
+    const storyUser = path.match(/^\/stories\/([A-Za-z0-9._-]+)\/?$/);
+    if (storyUser && storyUser[1].toLowerCase() !== 'highlights') {
+      const user = storyUser[1];
+      const lowerUser = user.toLowerCase();
+      return {
+        site,
+        id: lowerUser,
+        code: lowerUser,
+        user,
+        isBucket: true,
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.instagram.com/stories/${user}/`,
+        key: `instagram:story:user:${lowerUser}`
       };
     }
     const post = path.match(/^\/(?:[A-Za-z0-9._-]+\/)?(p|reel|reels|tv)\/([A-Za-z0-9_-]{5,64})\/?$/);
@@ -246,18 +295,40 @@ export function socialPost(value) {
         key: `facebook:${video[1]}`
       };
     }
-    const story = path.match(/^\/stories\/(?:([^/]+)\/)?([A-Za-z0-9_=-]{4,128})\/?$/);
-    if (story) {
-      const actor = story[1] || '';
-      const id = story[2];
+    const storyCard = path.match(/^\/stories\/([A-Za-z0-9._~=%+-]{2,160})\/([A-Za-z0-9_=%+-]{4,160})\/?$/);
+    if (storyCard && storyCard[1].toLowerCase() !== 'create') {
+      const rawBucket = storyCard[1];
+      const rawCard = storyCard[2];
+      const decodedBucket = safeDecodeURIComponent(rawBucket);
+      const decodedCard = safeDecodeURIComponent(rawCard);
+      const bucketId = decodedBucket && !decodedBucket.includes('/') ? decodedBucket : rawBucket;
+      const id = decodedCard && !decodedCard.includes('/') ? decodedCard : rawCard;
       return {
         site,
         id,
         code: id,
+        bucketId,
         index: 1,
         kind: 'story',
-        pageUrl: `https://www.facebook.com/stories/${actor ? `${actor}/` : ''}${id}/`,
+        pageUrl: `https://www.facebook.com/stories/${bucketId}/${id}/`,
         key: `facebook:story:${id}`
+      };
+    }
+    const storyBucket = path.match(/^\/stories\/([A-Za-z0-9._~=%+-]{4,160})\/?$/);
+    if (storyBucket && storyBucket[1].toLowerCase() !== 'create') {
+      const rawBucket = storyBucket[1];
+      const decodedBucket = safeDecodeURIComponent(rawBucket);
+      const bucketId = decodedBucket && !decodedBucket.includes('/') ? decodedBucket : rawBucket;
+      return {
+        site,
+        id: bucketId,
+        code: bucketId,
+        bucketId,
+        isBucket: true,
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.facebook.com/stories/${bucketId}/`,
+        key: `facebook:story:bucket:${bucketId}`
       };
     }
     const share = path.match(/^\/share\/(v|r)\/([A-Za-z0-9_-]{4,128})\/?$/);
@@ -331,6 +402,33 @@ export function socialPost(value) {
         kind: 'short',
         pageUrl: `https://www.tiktok.com/t/${short[1]}/`,
         key: `tiktok:short:${short[1]}`
+      };
+    }
+    const userStory = path.match(/^\/@([A-Za-z0-9._-]+)\/story\/(\d{5,25})\/?$/);
+    if (userStory) {
+      const [, user, id] = userStory;
+      return {
+        site,
+        id,
+        code: id,
+        user,
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.tiktok.com/@${user}/story/${id}`,
+        key: `tiktok:${id}`
+      };
+    }
+    const directStory = path.match(/^\/story\/(\d{5,25})\/?$/);
+    if (directStory) {
+      const id = directStory[1];
+      return {
+        site,
+        id,
+        code: id,
+        index: 1,
+        kind: 'story',
+        pageUrl: `https://www.tiktok.com/story/${id}`,
+        key: `tiktok:${id}`
       };
     }
     const userVideo = path.match(/^\/@([A-Za-z0-9._-]+)\/video\/(\d{5,25})\/?$/);
@@ -562,6 +660,48 @@ export function socialMediaUrl(value, site) {
   return url.href;
 }
 
+export function isStoryImageFormat(format) {
+  return STORY_IMAGE_FORMATS.has(String(format || '').toLowerCase().trim());
+}
+
+function normalizeStoryImageFormat(format = '', url = '') {
+  const fmt = String(format || '').toLowerCase().trim();
+  if (fmt === 'webp') return 'webp';
+  if (fmt === 'png') return 'png';
+  if (fmt === 'jpg' || fmt === 'jpeg') return 'jpg';
+  const u = String(url || '');
+  if (/\.webp(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=webp\b/i.test(u) || /~tplv-[^/?#]*\.webp/i.test(u)) return 'webp';
+  if (/\.png(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=png\b/i.test(u) || /~tplv-[^/?#]*\.png/i.test(u)) return 'png';
+  return 'jpg';
+}
+
+export function socialImageUrl(value, site) {
+  if (typeof value !== 'string' || !value.trim()) return '';
+  let url;
+  try {
+    url = new URL(value.trim());
+  } catch {
+    return '';
+  }
+  if (url.protocol !== 'https:' || url.username || url.password) return '';
+  if (!url.pathname || url.pathname === '/') return '';
+  const host = url.hostname.toLowerCase();
+  if (site) {
+    const rule = THUMBNAIL_CDN_RULES[site];
+    if (!rule || !matchesHostRule(host, rule)) return '';
+  } else {
+    const matched = SOCIAL_PLATFORMS.some(platform => matchesHostRule(host, THUMBNAIL_CDN_RULES[platform]));
+    if (!matched) return '';
+  }
+  if (BLOCKED_IMAGE_EXT_RE.test(url.pathname)) return '';
+  if (isAudioOnlyMediaUrl(url)) return '';
+  const mime = String(url.searchParams.get('mime_type') || url.searchParams.get('mimetype') || url.searchParams.get('type') || '');
+  if (/^(?:audio|video|text|application)(?:[/_-]|$)/i.test(mime) || /svg/i.test(mime)) return '';
+  const fmtParam = String(url.searchParams.get('format') || url.searchParams.get('fm') || '');
+  if (/^(?:svg|html?|xml|js|css|mp4|webm|m3u8)$/i.test(fmtParam)) return '';
+  return url.href;
+}
+
 export function socialThumbnailUrl(value, site) {
   if (typeof value !== 'string' || !value.trim()) return '';
   let url;
@@ -724,6 +864,17 @@ function finalizeVariants(site, foundMap) {
     const hasMuxed = items.some(item => !isRedditDashVideoOnly(item.videoUrl));
     if (hasMuxed) items = items.filter(item => !isRedditDashVideoOnly(item.videoUrl));
   }
+  const pagesWithVideo = new Set(
+    items
+      .filter(item => item.mediaKind !== 'image' && !isStoryImageFormat(item.format))
+      .map(item => item.pageUrl)
+  );
+  if (pagesWithVideo.size) {
+    items = items.filter(item => {
+      const isImg = item.mediaKind === 'image' || isStoryImageFormat(item.format);
+      return !isImg || !pagesWithVideo.has(item.pageUrl);
+    });
+  }
   return items;
 }
 
@@ -731,20 +882,43 @@ function createCollector(post) {
   const found = new Map();
   const headers = defaultHeaders(post.site);
   return {
-    add({videoUrl, quality, format, title, thumbnail, pageUrl}) {
-      const validUrl = socialMediaUrl(videoUrl, post.site);
-      if (!validUrl) return;
-      const resolvedFormat = formatFromUrl(validUrl, format);
-      const resolvedQuality = (typeof quality === 'number' && quality > 0)
-        ? quality
-        : qualityFromDimensions(0, 0, quality) !== 'Auto'
-          ? qualityFromDimensions(0, 0, quality)
-          : qualityFromUrl(validUrl);
-      const thumb = socialThumbnailUrl(unescapeHtmlEntities(thumbnail || ''), post.site);
+    add({videoUrl, quality, format, title, thumbnail, pageUrl, mediaKind, bucketId, user, slideIndex, slideCount}) {
+      const isImage = mediaKind === 'image' || isStoryImageFormat(format);
+      const targetPageUrl = pageUrl || post.pageUrl;
+      const targetPost = targetPageUrl === post.pageUrl ? post : (socialPost(targetPageUrl) || post);
+      let validUrl = '';
+      let resolvedFormat = '';
+      let resolvedQuality = 'Auto';
+
+      if (isImage) {
+        if (post.kind !== 'story' && targetPost.kind !== 'story') return false;
+        validUrl = socialImageUrl(videoUrl, post.site);
+        if (!validUrl) return false;
+        resolvedFormat = normalizeStoryImageFormat(format, validUrl);
+        resolvedQuality = (typeof quality === 'number' && quality > 0)
+          ? quality
+          : qualityFromDimensions(0, 0, quality) !== 'Auto'
+            ? qualityFromDimensions(0, 0, quality)
+            : 'Photo';
+      } else {
+        validUrl = socialMediaUrl(videoUrl, post.site);
+        if (!validUrl) return false;
+        resolvedFormat = formatFromUrl(validUrl, format);
+        resolvedQuality = (typeof quality === 'number' && quality > 0)
+          ? quality
+          : qualityFromDimensions(0, 0, quality) !== 'Auto'
+            ? qualityFromDimensions(0, 0, quality)
+            : qualityFromUrl(validUrl);
+      }
+
+      const thumb = socialThumbnailUrl(unescapeHtmlEntities(thumbnail || (isImage ? validUrl : '')), post.site) || (isImage ? validUrl : '');
       const existing = found.get(validUrl);
-      const finalTitle = title || existing?.title || buildTitle(post.site, post.code || post.id, '');
+      const finalTitle = title || existing?.title || buildTitle(post.site, targetPost.code || targetPost.id || post.code || post.id, '');
       const finalThumb = thumb || existing?.thumbnail || '';
-      const finalQuality = (resolvedQuality !== 'Auto') ? resolvedQuality : (existing?.quality ?? 'Auto');
+      const finalQuality = (resolvedQuality !== 'Auto' && resolvedQuality !== 'Photo')
+        ? resolvedQuality
+        : (existing?.quality && existing.quality !== 'Auto' ? existing.quality : resolvedQuality);
+      const isStoryItem = post.kind === 'story' || targetPost.kind === 'story';
       found.set(validUrl, {
         videoUrl: validUrl,
         quality: finalQuality,
@@ -752,10 +926,19 @@ function createCollector(post) {
         title: finalTitle,
         thumbnail: finalThumb,
         thumbnails: finalThumb ? [finalThumb] : [],
-        pageUrl: pageUrl || post.pageUrl,
+        pageUrl: targetPageUrl,
         site: post.site,
-        headers
+        headers,
+        ...(isStoryItem ? {
+          kind: 'story',
+          mediaKind: isImage ? 'image' : 'video',
+          ...(bucketId || existing?.bucketId ? {bucketId: bucketId || existing.bucketId} : {}),
+          ...(user || existing?.user ? {user: user || existing.user} : {}),
+          ...(Number.isSafeInteger(slideIndex) && slideIndex > 0 ? {slideIndex} : (existing?.slideIndex ? {slideIndex: existing.slideIndex} : {})),
+          ...(Number.isSafeInteger(slideCount) && slideCount > 0 ? {slideCount} : (existing?.slideCount ? {slideCount: existing.slideCount} : {}))
+        } : {})
       });
+      return true;
     },
     values() {
       return finalizeVariants(post.site, found);
@@ -771,24 +954,84 @@ function extractSanitizedRecord(obj, post, collector) {
     (obj.id != null && String(obj.id).toLowerCase() === String(post.id).toLowerCase()) ||
     (obj.code != null && post.code && String(obj.code) === String(post.code))
   );
+  const sameBucket = Boolean(
+    post.kind === 'story' &&
+    post.isBucket &&
+    (obj.kind === 'story' || recPost?.kind === 'story') &&
+    (
+      (post.bucketId && obj.bucketId && String(obj.bucketId).toLowerCase() === String(post.bucketId).toLowerCase()) ||
+      (post.user && obj.user && String(obj.user).toLowerCase() === String(post.user).toLowerCase())
+    )
+  );
   const recIndex = Number(obj.index || 1);
-  if (!sameKey && !(sameId && recIndex === post.index)) return false;
+  if (!sameKey && !sameBucket && !(sameId && recIndex === post.index)) return false;
+  const concretePageUrl = (post.kind === 'story' && obj.pageUrl && recPost && !recPost.isBucket)
+    ? recPost.pageUrl
+    : post.pageUrl;
   for (const variant of obj.variants.slice(0, 24)) {
     if (!variant || typeof variant !== 'object') continue;
+    const isImage = variant.mediaKind === 'image' || isStoryImageFormat(variant.format);
     collector.add({
       videoUrl: variant.videoUrl || variant.url,
       quality: variant.quality,
       format: variant.format,
-      title: obj.title || buildTitle(post.site, post.code || post.id, ''),
+      mediaKind: isImage ? 'image' : 'video',
+      title: obj.title || buildTitle(post.site, obj.code || obj.id || post.code || post.id, ''),
       thumbnail: obj.thumbnail || '',
-      pageUrl: post.pageUrl
+      pageUrl: concretePageUrl,
+      bucketId: obj.bucketId || '',
+      user: obj.user || '',
+      slideIndex: Number(obj.slideIndex) || 0,
+      slideCount: Number(obj.slideCount) || 0
     });
   }
   return true;
 }
 
-function extractPolarisItem(item, post, collector, rawCaption, slideCount = 1) {
-  if (!item || typeof item !== 'object') return;
+function pickHighestResPolarisImage(item, site) {
+  if (!item || typeof item !== 'object') return null;
+  const candidates = [];
+  if (Array.isArray(item.image_versions2?.candidates)) {
+    for (const c of item.image_versions2.candidates.slice(0, 16)) {
+      if (c && typeof c.url === 'string') {
+        candidates.push({url: c.url, width: Number(c.width) || 0, height: Number(c.height) || 0});
+      }
+    }
+  }
+  if (Array.isArray(item.display_resources)) {
+    for (const c of item.display_resources.slice(0, 16)) {
+      if (c && typeof c.src === 'string') {
+        candidates.push({url: c.src, width: Number(c.config_width || c.width) || 0, height: Number(c.config_height || c.height) || 0});
+      }
+    }
+  }
+  if (typeof item.display_url === 'string') {
+    candidates.push({
+      url: item.display_url,
+      width: Number(item.dimensions?.width || item.original_width) || 0,
+      height: Number(item.dimensions?.height || item.original_height) || 0
+    });
+  }
+  let best = null;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    const valid = socialImageUrl(unescapeHtmlEntities(cand.url), site);
+    if (!valid) continue;
+    const score = cand.width > 0 && cand.height > 0 ? cand.width * cand.height : Math.max(cand.width, cand.height);
+    if (!best || score > bestScore) {
+      bestScore = score;
+      best = {
+        url: valid,
+        quality: cand.width > 0 || cand.height > 0 ? qualityFromDimensions(cand.width, cand.height) : 'Photo',
+        format: normalizeStoryImageFormat('', valid)
+      };
+    }
+  }
+  return best;
+}
+
+function extractPolarisItem(item, post, collector, rawCaption, slideCount = 1, meta = {}) {
+  if (!item || typeof item !== 'object') return 0;
   const thumb =
     item.image_versions2?.candidates?.[0]?.url ||
     item.display_url ||
@@ -796,45 +1039,120 @@ function extractPolarisItem(item, post, collector, rawCaption, slideCount = 1) {
     item.poster ||
     '';
   const slideSuffix = slideCount > 1 ? ` - Video ${post.index}` : '';
-  const title = buildTitle(post.site, post.code || post.id, rawCaption || item.accessibility_caption || item.title || '', slideSuffix);
+  const title = buildTitle(post.site, meta.idOverride || post.code || post.id, rawCaption || item.accessibility_caption || item.title || '', slideSuffix);
+  const common = {
+    title,
+    thumbnail: thumb,
+    pageUrl: meta.pageUrl || post.pageUrl,
+    bucketId: meta.bucketId || '',
+    user: meta.user || '',
+    slideIndex: meta.slideIndex || 0,
+    slideCount: meta.slideCount || 0
+  };
 
+  let videoCount = 0;
   if (Array.isArray(item.video_versions)) {
     for (const v of item.video_versions.slice(0, 16)) {
       if (!v || typeof v !== 'object') continue;
-      collector.add({
+      if (collector.add({
         videoUrl: v.url || v.src,
         quality: qualityFromDimensions(v.width, v.height, v.type),
         format: formatFromUrl(v.url || v.src || ''),
-        title,
-        thumbnail: thumb
-      });
+        ...common
+      })) videoCount++;
     }
   }
   if (typeof item.video_url === 'string') {
-    collector.add({
+    if (collector.add({
       videoUrl: item.video_url,
       quality: qualityFromDimensions(
         item.dimensions?.width || item.original_width,
         item.dimensions?.height || item.original_height
       ),
       format: 'mp4',
-      title,
-      thumbnail: thumb
-    });
+      ...common
+    })) videoCount++;
   }
   for (const hlsField of [item.video_hls_url, item.hls_url]) {
     if (typeof hlsField === 'string') {
-      collector.add({videoUrl: hlsField, quality: 'Auto', format: 'm3u8', title, thumbnail: thumb});
+      if (collector.add({videoUrl: hlsField, quality: 'Auto', format: 'm3u8', ...common})) videoCount++;
     }
   }
+  if (!videoCount && post.kind === 'story') {
+    const photo = pickHighestResPolarisImage(item, post.site);
+    if (photo) {
+      collector.add({
+        videoUrl: photo.url,
+        quality: photo.quality,
+        format: photo.format,
+        mediaKind: 'image',
+        ...common,
+        thumbnail: photo.url
+      });
+    }
+  }
+  return videoCount;
 }
 
 function extractInstagramOrThreads(obj, post, collector, expectedPk) {
+  if (post.site === 'instagram' && post.kind === 'story' && Array.isArray(obj.items)) {
+    const highlightMatch = String(obj.id || '').match(/^highlight:(\d+)$/i);
+    const isHighlight = Boolean(highlightMatch || obj.reel_type === 'highlight_reel');
+    const highlightId = highlightMatch
+      ? highlightMatch[1]
+      : (isHighlight && /^\d+$/.test(String(obj.id || '')) ? String(obj.id) : '');
+    const containerUser = String(obj.user?.username || obj.owner?.username || '').replace(/[^A-Za-z0-9._-]/g, '');
+    const isExplicitStoryContainer = Boolean(
+      isHighlight ||
+      obj.reel_type ||
+      obj.latest_reel_media ||
+      obj.cover_media ||
+      obj.seen != null ||
+      obj.expiring_at != null ||
+      obj.can_reply != null ||
+      obj.__typename === 'XDTReelDict' ||
+      obj.__typename === 'XDTReelsMedia'
+    );
+    const hasUserHeader = Boolean(containerUser || obj.user?.pk || obj.owner?.pk);
+    if (isExplicitStoryContainer || hasUserHeader) {
+      const bucketMatches = Boolean(
+        post.isBucket && (
+          (post.bucketId && highlightId && highlightId === post.bucketId) ||
+          (post.user && containerUser && containerUser.toLowerCase() === post.user.toLowerCase())
+        )
+      );
+      const list = obj.items.slice(0, 64);
+      for (let i = 0; i < list.length; i++) {
+        const item = list[i];
+        if (!item || typeof item !== 'object') continue;
+        if (!isExplicitStoryContainer && (item.product_type === 'feed' || item.product_type === 'clips' || item.product_type === 'carousel_container')) {
+          continue;
+        }
+        const pk = String(item.pk || item.id || '').split('_')[0];
+        if (!/^\d{5,30}$/.test(pk)) continue;
+        if (!bucketMatches && (post.isBucket || pk !== post.id)) continue;
+        const itemUser = containerUser || String(item.user?.username || item.owner?.username || post.user || '').replace(/[^A-Za-z0-9._-]/g, '');
+        const pageUrl = highlightId
+          ? `https://www.instagram.com/stories/highlights/${highlightId}/${pk}/`
+          : `https://www.instagram.com/stories/${itemUser || 'story'}/${pk}/`;
+        const caption = item.caption?.text || item.accessibility_caption || obj.title || (itemUser ? `${itemUser} story` : 'Story');
+        extractPolarisItem(item, post, collector, caption, 1, {
+          idOverride: pk,
+          pageUrl,
+          bucketId: highlightId,
+          user: itemUser,
+          slideIndex: i + 1,
+          slideCount: list.length
+        });
+      }
+    }
+  }
+
   const code = String(obj.code || obj.shortcode || '');
   const pk = String(obj.pk || obj.id || '').split('_')[0];
   let matched = false;
   if (post.kind === 'story') {
-    matched = Boolean(pk && pk === post.id);
+    matched = Boolean(!post.isBucket && pk && pk === post.id);
   } else {
     matched = Boolean(
       (code && code === post.code) ||
@@ -864,13 +1182,89 @@ function extractInstagramOrThreads(obj, post, collector, expectedPk) {
   }
 
   if (post.index > 1) return;
-  extractPolarisItem(obj, post, collector, caption, 1);
+  const user = String(obj.user?.username || obj.owner?.username || post.user || '').replace(/[^A-Za-z0-9._-]/g, '');
+  extractPolarisItem(obj, post, collector, caption, 1, post.kind === 'story' ? {user, bucketId: post.bucketId || ''} : {});
 }
 
-function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth = 0, seen = new WeakSet()) {
-  if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) return;
+function collectFacebookAttachmentMedia(card) {
+  const out = [];
+  const push = node => {
+    if (node && typeof node === 'object') out.push(node);
+  };
+  if (Array.isArray(card.attachments)) {
+    for (const att of card.attachments.slice(0, 16)) {
+      if (!att || typeof att !== 'object') continue;
+      push(att.media);
+      push(att.styles?.attachment?.media);
+      const subSources = [
+        att.subattachments,
+        att.subattachments?.nodes,
+        Array.isArray(att.subattachments?.edges) ? att.subattachments.edges.map(e => e?.node) : null,
+        att.styles?.attachment?.all_subattachments?.nodes
+      ];
+      for (const list of subSources) {
+        if (!Array.isArray(list)) continue;
+        for (const sub of list.slice(0, 16)) {
+          if (!sub || typeof sub !== 'object') continue;
+          push(sub.media || sub);
+        }
+      }
+    }
+  }
+  push(card.media);
+  push(card.video);
+  return out;
+}
+
+function pickHighestResFacebookPhoto(nodes) {
+  const candidates = [];
+  for (const node of nodes) {
+    if (!node || typeof node !== 'object') continue;
+    for (const field of ['full_width_image', 'viewer_image', 'photo_image', 'image', 'large_share_image', 'preview_image']) {
+      const val = node[field];
+      if (!val) continue;
+      if (typeof val === 'string') {
+        candidates.push({url: val, width: Number(node.original_width || node.width) || 0, height: Number(node.original_height || node.height) || 0});
+      } else if (typeof val === 'object') {
+        const u = val.uri || val.url;
+        if (typeof u === 'string') {
+          candidates.push({url: u, width: Number(val.width || node.original_width || node.width) || 0, height: Number(val.height || node.original_height || node.height) || 0});
+        }
+      }
+    }
+  }
+  let best = null;
+  let bestScore = -1;
+  for (const cand of candidates) {
+    const valid = socialImageUrl(unescapeHtmlEntities(cand.url), 'facebook');
+    if (!valid) continue;
+    const score = cand.width > 0 && cand.height > 0 ? cand.width * cand.height : Math.max(cand.width, cand.height);
+    if (!best || score > bestScore) {
+      bestScore = score;
+      best = {
+        url: valid,
+        quality: cand.width > 0 || cand.height > 0 ? qualityFromDimensions(cand.width, cand.height) : 'Photo',
+        format: normalizeStoryImageFormat('', valid)
+      };
+    }
+  }
+  return best;
+}
+
+function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth = 0, seen = new WeakSet(), meta = {}) {
+  if (!node || typeof node !== 'object' || depth > 8 || seen.has(node)) return 0;
   seen.add(node);
 
+  let added = 0;
+  const common = {
+    title,
+    thumbnail,
+    pageUrl: meta.pageUrl || post.pageUrl,
+    bucketId: meta.bucketId || '',
+    user: meta.user || '',
+    slideIndex: meta.slideIndex || 0,
+    slideCount: meta.slideCount || 0
+  };
   const w = Number(node.original_width || node.width) || 0;
   const h = Number(node.original_height || node.height) || 0;
   const hdQ = h >= 720 ? qualityFromDimensions(w, h) : 720;
@@ -889,7 +1283,7 @@ function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth
   ];
   for (const [field, quality, format] of directFields) {
     if (typeof node[field] === 'string' && node[field]) {
-      collector.add({videoUrl: node[field], quality, format, title, thumbnail});
+      if (collector.add({videoUrl: node[field], quality, format, ...common})) added++;
     }
   }
 
@@ -898,9 +1292,9 @@ function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth
       if (!entry || typeof entry !== 'object') continue;
       const rawUrl = entry.progressive_url || entry.url;
       if (typeof rawUrl !== 'string') continue;
-      const meta = entry.metadata || {};
-      const quality = qualityFromDimensions(meta.width, meta.height, meta.quality || entry.quality || '');
-      collector.add({videoUrl: rawUrl, quality, format: 'mp4', title, thumbnail});
+      const metaObj = entry.metadata || {};
+      const quality = qualityFromDimensions(metaObj.width, metaObj.height, metaObj.quality || entry.quality || '');
+      if (collector.add({videoUrl: rawUrl, quality, format: 'mp4', ...common})) added++;
     }
   }
 
@@ -921,11 +1315,104 @@ function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth
     // Do not cross into a nested object explicitly belonging to another video ID.
     const childId = String(child.id || child.video_id || '');
     if (childId && /^\d{4,25}$/.test(childId) && /^\d{4,25}$/.test(post.id) && childId !== post.id) continue;
-    collectFacebookVideoUrls(child, post, collector, title, thumbnail, depth + 1, seen);
+    added += collectFacebookVideoUrls(child, post, collector, title, thumbnail, depth + 1, seen, meta);
+  }
+  return added;
+}
+
+function extractFacebookStoryCard(card, post, collector, {bucketId = '', user = '', slideIndex = 0, slideCount = 0} = {}) {
+  const cardId = String(card.id || card.story_card_id || post.id || '');
+  if (!cardId) return;
+  const mediaNodes = collectFacebookAttachmentMedia(card);
+  const rawTitle =
+    card.title?.text ||
+    (typeof card.title === 'string' ? card.title : '') ||
+    card.message?.text ||
+    card.accessibility_caption ||
+    mediaNodes.find(m => m?.title?.text || m?.accessibility_caption)?.title?.text ||
+    mediaNodes.find(m => m?.accessibility_caption)?.accessibility_caption ||
+    (user ? `${user} story` : 'Story');
+  const title = buildTitle('facebook', cardId, rawTitle);
+  const thumb =
+    card.preferred_thumbnail?.image?.uri ||
+    card.thumbnailImage?.uri ||
+    card.poster_image?.uri ||
+    card.preview_image?.uri ||
+    mediaNodes.map(m =>
+      m?.preferred_thumbnail?.image?.uri ||
+      m?.thumbnailImage?.uri ||
+      m?.poster_image?.uri ||
+      m?.preview_image?.uri ||
+      m?.image?.uri ||
+      m?.photo_image?.uri ||
+      m?.viewer_image?.uri ||
+      m?.full_width_image?.uri ||
+      ''
+    ).find(Boolean) ||
+    '';
+  const resolvedBucket = bucketId || post.bucketId || '';
+  const pageUrl = resolvedBucket
+    ? `https://www.facebook.com/stories/${resolvedBucket}/${cardId}/`
+    : `https://www.facebook.com/stories/${cardId}/`;
+  const meta = {pageUrl, bucketId: resolvedBucket, user, slideIndex, slideCount};
+
+  let videoCount = collectFacebookVideoUrls(card, post, collector, title, thumb, 0, new WeakSet(), meta);
+  for (const media of mediaNodes) {
+    videoCount += collectFacebookVideoUrls(media, post, collector, title, thumb, 0, new WeakSet(), meta);
+  }
+  if (!videoCount) {
+    const photo = pickHighestResFacebookPhoto([card, ...mediaNodes]);
+    if (photo) {
+      collector.add({
+        videoUrl: photo.url,
+        quality: photo.quality,
+        format: photo.format,
+        mediaKind: 'image',
+        title,
+        thumbnail: photo.url,
+        pageUrl,
+        bucketId: resolvedBucket,
+        user,
+        slideIndex,
+        slideCount
+      });
+    }
   }
 }
 
 function extractFacebook(obj, post, collector) {
+  if (post.kind === 'story') {
+    const unified = obj.unified_stories;
+    const cards = Array.isArray(unified?.edges)
+      ? unified.edges.map(e => e?.node).filter(Boolean)
+      : Array.isArray(unified?.nodes)
+        ? unified.nodes.filter(Boolean)
+        : null;
+    if (cards && cards.length) {
+      const rawBucketId = String(obj.id || obj.bucket_id || '');
+      const ownerId = String(obj.story_bucket_owner?.id || obj.owner?.id || '');
+      const bucketMatches = Boolean(
+        post.isBucket && (
+          (rawBucketId && (rawBucketId === post.bucketId || rawBucketId === post.id)) ||
+          (ownerId && (ownerId === post.bucketId || ownerId === post.id))
+        )
+      );
+      const bucketId = (post.bucketId && (post.bucketId === rawBucketId || post.bucketId === ownerId))
+        ? post.bucketId
+        : (rawBucketId || ownerId);
+      const user = String(obj.story_bucket_owner?.name || obj.story_bucket_owner?.short_name || obj.owner?.name || '').trim();
+      const list = cards.slice(0, 64);
+      for (let i = 0; i < list.length; i++) {
+        const card = list[i];
+        if (!card || typeof card !== 'object') continue;
+        const cardId = String(card.id || card.story_card_id || '');
+        const cardUrlMatch = [card.permalink_url, card.url].some(u => typeof u === 'string' && socialPost(u)?.key === post.key);
+        if (!bucketMatches && cardId !== post.id && !cardUrlMatch) continue;
+        extractFacebookStoryCard(card, post, collector, {bucketId, user, slideIndex: i + 1, slideCount: list.length});
+      }
+    }
+  }
+
   const candidates = [
     obj.id,
     obj.video_id,
@@ -949,6 +1436,12 @@ function extractFacebook(obj, post, collector) {
     }
   }
   if (!matched) return;
+
+  if (post.kind === 'story') {
+    const user = String(obj.story_bucket_owner?.name || obj.owner?.name || obj.actors?.[0]?.name || '').trim();
+    extractFacebookStoryCard(obj, post, collector, {bucketId: post.bucketId || '', user});
+    return;
+  }
 
   const rawTitle =
     obj.title?.text ||
@@ -986,6 +1479,24 @@ function firstUrlFromList(value, site) {
   return '';
 }
 
+function firstImageFromTikTokList(value) {
+  if (typeof value === 'string') return socialImageUrl(value, 'tiktok');
+  const list = Array.isArray(value)
+    ? value
+    : Array.isArray(value?.urlList)
+      ? value.urlList
+      : Array.isArray(value?.UrlList)
+        ? value.UrlList
+        : Array.isArray(value?.url_list)
+          ? value.url_list
+          : [];
+  for (const item of list) {
+    const valid = socialImageUrl(item, 'tiktok');
+    if (valid) return valid;
+  }
+  return '';
+}
+
 function extractTikTok(obj, post, collector) {
   const id = String(obj.id || obj.aweme_id || obj.itemId || '');
   let matched = Boolean(id && id === post.id);
@@ -993,40 +1504,86 @@ function extractTikTok(obj, post, collector) {
     matched = socialPost(obj.share_url)?.key === post.key;
   }
   if (!matched) return;
-  const video = obj.video;
-  if (!video || typeof video !== 'object') return;
+  const video = obj.video && typeof obj.video === 'object' ? obj.video : null;
+  const isStoryItem = Boolean(
+    post.kind === 'story' ||
+    obj.isStory ||
+    obj.is_story ||
+    obj.story_ttl ||
+    Number(obj.aweme_type) === 40 ||
+    Number(obj.awemeType) === 40
+  );
+  if (!video && !isStoryItem) return;
 
   const title = buildTitle('tiktok', id || post.id, obj.desc || obj.title || '');
-  const thumb =
-    (typeof video.originCover === 'string' ? video.originCover : video.originCover?.url_list?.[0]) ||
-    (typeof video.cover === 'string' ? video.cover : video.cover?.url_list?.[0]) ||
-    (typeof video.dynamicCover === 'string' ? video.dynamicCover : '') ||
-    '';
+  const thumb = video
+    ? (
+      (typeof video.originCover === 'string' ? video.originCover : video.originCover?.url_list?.[0]) ||
+      (typeof video.cover === 'string' ? video.cover : video.cover?.url_list?.[0]) ||
+      (typeof video.dynamicCover === 'string' ? video.dynamicCover : '') ||
+      ''
+    )
+    : '';
+  const author = String(obj.author?.uniqueId || obj.author?.unique_id || (typeof obj.author === 'string' ? obj.author : '') || '').replace(/[^A-Za-z0-9._-]/g, '');
 
-  const baseQuality = qualityFromDimensions(video.width, video.height, video.ratio || '');
-  const bitrates = Array.isArray(video.bitrateInfo)
-    ? video.bitrateInfo
-    : Array.isArray(video.bit_rate)
-      ? video.bit_rate
-      : [];
+  let videoCount = 0;
+  if (video) {
+    const baseQuality = qualityFromDimensions(video.width, video.height, video.ratio || '');
+    const bitrates = Array.isArray(video.bitrateInfo)
+      ? video.bitrateInfo
+      : Array.isArray(video.bit_rate)
+        ? video.bit_rate
+        : [];
 
-  for (const entry of bitrates.slice(0, 16)) {
-    if (!entry || typeof entry !== 'object') continue;
-    const playAddr = entry.PlayAddr || entry.play_addr;
-    const validUrl = firstUrlFromList(playAddr, 'tiktok');
-    if (!validUrl) continue;
-    const q = qualityFromDimensions(
-      playAddr?.Width || playAddr?.width || video.width,
-      playAddr?.Height || playAddr?.height || video.height,
-      entry.GearName || entry.gear_name || ''
-    );
-    collector.add({videoUrl: validUrl, quality: q !== 'Auto' ? q : baseQuality, format: formatFromUrl(validUrl), title, thumbnail: thumb});
+    for (const entry of bitrates.slice(0, 16)) {
+      if (!entry || typeof entry !== 'object') continue;
+      const playAddr = entry.PlayAddr || entry.play_addr;
+      const validUrl = firstUrlFromList(playAddr, 'tiktok');
+      if (!validUrl) continue;
+      const q = qualityFromDimensions(
+        playAddr?.Width || playAddr?.width || video.width,
+        playAddr?.Height || playAddr?.height || video.height,
+        entry.GearName || entry.gear_name || ''
+      );
+      if (collector.add({videoUrl: validUrl, quality: q !== 'Auto' ? q : baseQuality, format: formatFromUrl(validUrl), title, thumbnail: thumb, user: author})) {
+        videoCount++;
+      }
+    }
+
+    for (const field of [video.playAddr, video.play_addr, video.downloadAddr, video.download_addr]) {
+      const validUrl = firstUrlFromList(field, 'tiktok');
+      if (validUrl) {
+        if (collector.add({videoUrl: validUrl, quality: baseQuality, format: formatFromUrl(validUrl), title, thumbnail: thumb, user: author})) {
+          videoCount++;
+        }
+      }
+    }
   }
 
-  for (const field of [video.playAddr, video.play_addr, video.downloadAddr, video.download_addr]) {
-    const validUrl = firstUrlFromList(field, 'tiktok');
-    if (validUrl) {
-      collector.add({videoUrl: validUrl, quality: baseQuality, format: formatFromUrl(validUrl), title, thumbnail: thumb});
+  if (!videoCount && post.kind === 'story') {
+    const images = Array.isArray(obj.imagePost?.images)
+      ? obj.imagePost.images
+      : Array.isArray(obj.image_post_info?.images)
+        ? obj.image_post_info.images
+        : [];
+    for (const img of images.slice(0, 16)) {
+      if (!img || typeof img !== 'object') continue;
+      const validImg =
+        firstImageFromTikTokList(img.imageURL) ||
+        firstImageFromTikTokList(img.display_image) ||
+        firstImageFromTikTokList(img.owner_watermark_image) ||
+        firstImageFromTikTokList(img.url_list);
+      if (!validImg) continue;
+      const q = qualityFromDimensions(img.imageWidth || img.width, img.imageHeight || img.height);
+      collector.add({
+        videoUrl: validImg,
+        quality: q !== 'Auto' ? q : 'Photo',
+        format: normalizeStoryImageFormat('', validImg),
+        mediaKind: 'image',
+        title,
+        thumbnail: thumb || validImg,
+        user: author
+      });
     }
   }
 }

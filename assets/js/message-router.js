@@ -81,11 +81,26 @@ export function buildQueueRoutes({
   const enqueue = async message => {
     const url = new URL(message.url);
     if (!/^https?:$/.test(url.protocol)) throw Error('Invalid video URL');
-    const format = message.format === 'hls' || message.format === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(url.href)
+    const rawFormat = String(message.format || '').toLowerCase().trim();
+    const format = rawFormat === 'hls' || rawFormat === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(url.href)
       ? 'm3u8'
-      : message.format === 'webm' ? 'webm' : 'mp4';
+      : rawFormat === 'webm'
+        ? 'webm'
+        : rawFormat === 'jpg' || rawFormat === 'jpeg'
+          ? 'jpg'
+          : rawFormat === 'webp'
+            ? 'webp'
+            : rawFormat === 'png'
+              ? 'png'
+              : 'mp4';
+    const isImage = format === 'jpg' || format === 'webp' || format === 'png';
     const settings = await settingsStorage.get();
-    const taskId = await admit({...message, url: url.href, format, outputFormat: message.outputFormat || settings.outputFormat || 'mp4'});
+    const taskId = await admit({
+      ...message,
+      url: url.href,
+      format,
+      outputFormat: isImage ? 'source' : (message.outputFormat || settings.outputFormat || 'mp4')
+    });
     if (!taskId) throw Error('Pending queue is full. Wait for a download to start or increase the queue limit in Settings.');
     return {id: taskId};
   };

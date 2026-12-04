@@ -24,14 +24,22 @@ export function createFileSaver({
   async function saveFile({opfsFileName, fileName, format, downloadSubdir, onProgress, bytesReceived, entry}) {
     if (entry?.deleted) throw Error('Batch cancelled');
     await ensureOffscreen();
-    const mimeType = format === 'webm' ? 'video/webm' : format === 'm3u8' ? 'video/MP2T' : 'video/mp4';
+    const rawFmt = String(format || '').toLowerCase().trim();
+    const fmt = rawFmt === 'jpeg' ? 'jpg' : rawFmt;
+    const mimeType =
+      fmt === 'jpg' ? 'image/jpeg'
+        : fmt === 'webp' ? 'image/webp'
+          : fmt === 'png' ? 'image/png'
+            : fmt === 'webm' ? 'video/webm'
+              : fmt === 'm3u8' ? 'video/MP2T'
+                : 'video/mp4';
     const result = await chrome.runtime.sendMessage({type: 'OPFS_TO_BLOB_URL', filename: opfsFileName, mimeType});
     if (!result?.ok || !result.blobUrl) throw Error(result?.error || 'Could not open the cached video');
     const blobUrl = result.blobUrl;
     let downloadId, done = false, changed = null;
     try {
       if (entry) entry.phase = 'saving';
-      const name = withSubdir(formatFilename(fileName || 'video', format === 'm3u8' ? 'ts' : format || 'mp4'), downloadSubdir);
+      const name = withSubdir(formatFilename(fileName || 'video', fmt === 'm3u8' ? 'ts' : fmt || 'mp4'), downloadSubdir);
       if (entry?.deleted) throw Error('Batch cancelled');
       await new Promise((resolve, reject) => {
         const finish = error => {

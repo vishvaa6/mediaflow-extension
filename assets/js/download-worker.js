@@ -58,7 +58,8 @@ async function run(value){
     const saveFile=async output=>{
       controller.signal.throwIfAborted();
       reporter.flush();
-      emit('ready',{output:{...output,onProgress:undefined,outputExtension:output.format==='m3u8'?'ts':output.format}});
+      const outExt=output.format==='m3u8'?'ts':(output.format==='jpeg'?'jpg':output.format);
+      emit('ready',{output:{...output,onProgress:undefined,outputExtension:outExt}});
     };
     const renewal=task.pageUrl?()=>resolveSource(true):undefined;
     if(hls){
@@ -69,8 +70,10 @@ async function run(value){
       await engine.start(task.url,{fileName:task.fileName,headers:task.headers,quality:task.quality,opfsFileName:task.opfsCacheFileName,outputFormat:task.outputFormat || 'source',downloadSubdir:task.downloadSubdir});
     }else{
       engine=new DirectDownloader({saveFile,headerBridge,resolveSource:renewal,onSourceRefreshed:source=>{Object.assign(task,source);emit('source',{source});}});
-      const fallbackReason=task.outputFormat==='mp4' && task.format==='webm'?'MP4 is unavailable; saving the original WebM format.':undefined;
-      await engine.start({...task,opfsFileName:task.opfsCacheFileName,onProgress:data=>onProgress({...data,outputExtension:task.format,outputCacheFileName:task.opfsCacheFileName,fallbackReason}),onFailure});
+      const directFormat=task.format==='jpeg'?'jpg':task.format;
+      const isImage=directFormat==='jpg' || directFormat==='webp' || directFormat==='png';
+      const fallbackReason=!isImage && task.outputFormat==='mp4' && directFormat==='webm'?'MP4 is unavailable; saving the original WebM format.':undefined;
+      await engine.start({...task,format:directFormat,opfsFileName:task.opfsCacheFileName,onProgress:data=>onProgress({...data,outputExtension:directFormat,outputCacheFileName:task.opfsCacheFileName,fallbackReason}),onFailure});
     }
   }catch(error){reporter.flush();if(!stopped)emit('error',{error:errorData(networkError(error))});}
   finally{reporter.flush();reporter.dispose();}

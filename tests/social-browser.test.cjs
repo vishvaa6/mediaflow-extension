@@ -8,8 +8,21 @@ const screenshotDir = process.env.SOCIAL_SCREENSHOT_DIR || path.join(root, 'test
 
 const playerCssLink = '<link rel="stylesheet" href="/assets/css/player-download.css">';
 
-const makePosterSvg = (title, c1, c2) => Buffer.from(
-  `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="480" viewBox="0 0 720 480">
+const makePosterSvg = (title, c1, c2, portrait = false) => Buffer.from(
+  portrait
+    ? `<svg xmlns="http://www.w3.org/2000/svg" width="360" height="600" viewBox="0 0 360 600">
+    <defs>
+      <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
+        <stop offset="0%" stop-color="${c1}"/>
+        <stop offset="100%" stop-color="${c2}"/>
+      </linearGradient>
+    </defs>
+    <rect width="360" height="600" fill="url(#g)"/>
+    <circle cx="290" cy="140" r="110" fill="rgba(255,255,255,0.08)"/>
+    <circle cx="70" cy="460" r="140" fill="rgba(0,0,0,0.22)"/>
+    <text x="180" y="510" text-anchor="middle" fill="rgba(255,255,255,0.92)" font-family="Inter,Segoe UI,sans-serif" font-size="22" font-weight="600">${title}</text>
+  </svg>`
+    : `<svg xmlns="http://www.w3.org/2000/svg" width="720" height="480" viewBox="0 0 720 480">
     <defs>
       <linearGradient id="g" x1="0%" y1="0%" x2="100%" y2="100%">
         <stop offset="0%" stop-color="${c1}"/>
@@ -27,8 +40,17 @@ const IG_FEED_CODE = 'C9FeedClip1';
 const IG_CAROUSEL_CODE = 'C9Carou0002';
 const IG_REEL_CODE = 'C9ReelClip3';
 const IG_STORY_ID = '334455667788';
+const IG_HIGHLIGHT_ID = '17891234567890';
+const IG_HIGHLIGHT_VID_ID = '334455667791';
+const IG_HIGHLIGHT_PHOTO_ID = '334455667793';
+const IG_PHOTO_STORY_ID = '334455667792';
 const FB_WATCH_ID = '556677889900';
+const FB_STORY_BUCKET_ID = '10001234567890';
+const FB_STORY_VID_CARD_ID = 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjE=';
+const FB_STORY_PHOTO_CARD_ID = 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjI=';
 const TT_VIDEO_ID = '7400112233445566778';
+const TT_STORY_VID_ID = '7400112233445566799';
+const TT_STORY_PHOTO_ID = '7400112233445566800';
 const REDDIT_POST_ID = 'rd7788';
 const BSKY_RKEY = '3kbsky001';
 
@@ -37,8 +59,16 @@ const IG_CAROUSEL_POSTER_1 = 'https://scontent.cdninstagram.com/v/t51.2885-15/ca
 const IG_CAROUSEL_POSTER_2 = 'https://scontent.cdninstagram.com/v/t51.2885-15/carousel_slide_2.jpg';
 const IG_REEL_POSTER = 'https://scontent.cdninstagram.com/v/t51.2885-15/reel_poster.jpg';
 const IG_STORY_POSTER = 'https://scontent.cdninstagram.com/v/t51.2885-15/story_poster.jpg';
+const IG_HIGHLIGHT_POSTER = 'https://scontent.cdninstagram.com/v/t51.2885-15/highlight_11223344_poster.jpg';
+const IG_PHOTO_STORY_720 = 'https://scontent.cdninstagram.com/v/t51.2885-15/photo_story_55667788_720.jpg';
+const IG_PHOTO_STORY_1080 = 'https://scontent.cdninstagram.com/v/t51.2885-15/photo_story_55667788_1080.jpg';
+const IG_AVATAR = 'https://scontent.cdninstagram.com/v/t51.2885-19/avatar_studio.jpg';
 const FB_POSTER = 'https://scontent.fbcdn.net/v/t15.5256-10/fb_poster.jpg';
+const FB_STORY_VID_POSTER = 'https://scontent.xx.fbcdn.net/v/t15.5256-10/fb_story_vid_poster_778899.jpg';
+const FB_STORY_PHOTO_720 = 'https://scontent.xx.fbcdn.net/v/t39.30808-6/fb_story_photo_720.jpg';
+const FB_STORY_PHOTO_1080 = 'https://scontent.xx.fbcdn.net/v/t39.30808-6/fb_story_photo_1080.jpg';
 const TT_POSTER = 'https://p16-sign.tiktokcdn.com/obj/tos-useast2a-p-0037/tt_poster.jpg';
+const TT_STORY_PHOTO_1080 = 'https://p16-sign-va.tiktokcdn.com/tos-useast2a-i-photomode/tt_story_photo_1080.jpeg';
 const REDDIT_POSTER = 'https://preview.redd.it/shadow_demo_poster.jpg';
 const BSKY_POSTER = 'https://cdn.bsky.app/img/feed_thumbnail/plain/did:plc:studio123/thumb.jpg';
 
@@ -48,10 +78,15 @@ const IG_CAROUSEL_SLIDE1 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_c
 const IG_CAROUSEL_SLIDE2 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_carou_slide2_1080.mp4';
 const IG_REEL_1080 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_reel_1080.mp4';
 const IG_STORY_720 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_story_720.mp4';
+const IG_HIGHLIGHT_1080 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_highlight_1080.mp4';
+const IG_HIGHLIGHT_720 = 'https://scontent.cdninstagram.com/v/t50.2886-16/ig_highlight_720.mp4';
 const FB_HD = 'https://video.xx.fbcdn.net/v/t42.1790-2/fb_watch_hd.mp4';
 const FB_SD = 'https://video.xx.fbcdn.net/v/t42.1790-2/fb_watch_sd.mp4';
+const FB_STORY_HD = 'https://video.xx.fbcdn.net/v/t42.1790-2/fb_story_hd.mp4';
+const FB_STORY_SD = 'https://video.xx.fbcdn.net/v/t42.1790-2/fb_story_sd.mp4';
 const TT_1080 = 'https://v16-webapp.tiktokcdn.com/video/tos/useast2a/tiktok_1080.mp4';
 const TT_540 = 'https://v16-webapp.tiktokcdn.com/video/tos/useast2a/tiktok_540.mp4';
+const TT_STORY_1080 = 'https://v16-webapp.tiktokcdn.com/video/tos/useast2a/tiktok_story_1080.mp4';
 const REDDIT_MUXED_720 = 'https://packaged-media.redd.it/rd7788/pb/m2-res_720p.mp4';
 const REDDIT_DASH_ONLY_1080 = 'https://v.redd.it/rd7788/DASH_1080.mp4';
 const BSKY_MASTER = 'https://video.bsky.app/watch/did:plc:studio123/bafkreidemo/playlist.m3u8';
@@ -103,11 +138,156 @@ const igGraphPayload = {
           }
         ]
       }
-    ]
+    ],
+    xdt_api__v1__feed__reels_media__connection: {
+      edges: [
+        {
+          node: {
+            id: `highlight:${IG_HIGHLIGHT_ID}`,
+            title: 'Studio Highlights',
+            user: {pk: '998877', username: 'studio_creator'},
+            items: [
+              {
+                pk: IG_HIGHLIGHT_VID_ID,
+                caption: {text: 'Highlight Studio Walkthrough'},
+                image_versions2: {candidates: [{url: IG_HIGHLIGHT_POSTER, width: 1080, height: 1920}]},
+                video_versions: [
+                  {width: 1080, height: 1920, url: IG_HIGHLIGHT_1080},
+                  {width: 720, height: 1280, url: IG_HIGHLIGHT_720}
+                ]
+              },
+              {
+                pk: IG_HIGHLIGHT_PHOTO_ID,
+                accessibility_caption: 'Highlight Studio Photo Card',
+                image_versions2: {
+                  candidates: [
+                    {width: 720, height: 1280, url: 'https://scontent.cdninstagram.com/v/t51.2885-15/hl_photo_720.jpg'},
+                    {width: 1080, height: 1920, url: 'https://scontent.cdninstagram.com/v/t51.2885-15/hl_photo_1080.jpg'}
+                  ]
+                }
+              }
+            ]
+          }
+        },
+        {
+          node: {
+            id: '55443322',
+            user: {pk: '55443322', username: 'photo_artist'},
+            items: [
+              {
+                pk: IG_PHOTO_STORY_ID,
+                accessibility_caption: 'Golden Hour Photo Story',
+                image_versions2: {
+                  candidates: [
+                    {width: 720, height: 1280, url: IG_PHOTO_STORY_720},
+                    {width: 1080, height: 1920, url: IG_PHOTO_STORY_1080}
+                  ]
+                }
+              }
+            ]
+          }
+        }
+      ]
+    }
   },
   private_session: {
     cookie: 'sessionid=secret-must-never-cross',
     authorization: 'Bearer secret-token-must-never-cross'
+  }
+};
+
+const fbStoriesRelayBody = 'for (;;);' + JSON.stringify({
+  data: {
+    bucket: {
+      id: FB_STORY_BUCKET_ID,
+      story_bucket_owner: {id: FB_STORY_BUCKET_ID, name: 'Studio Page'},
+      unified_stories: {
+        edges: [
+          {
+            node: {
+              id: FB_STORY_VID_CARD_ID,
+              attachments: [
+                {
+                  media: {
+                    __typename: 'Video',
+                    id: '991122334455',
+                    width: 1080,
+                    height: 1920,
+                    preferred_thumbnail: {image: {uri: FB_STORY_VID_POSTER}},
+                    browser_native_hd_url: FB_STORY_HD,
+                    browser_native_sd_url: FB_STORY_SD
+                  }
+                }
+              ]
+            }
+          },
+          {
+            node: {
+              id: FB_STORY_PHOTO_CARD_ID,
+              attachments: [
+                {
+                  media: {
+                    __typename: 'Photo',
+                    id: '991122334456',
+                    accessibility_caption: 'Facebook Studio Photo Story',
+                    image: {uri: FB_STORY_PHOTO_720, width: 720, height: 1280},
+                    full_width_image: {uri: FB_STORY_PHOTO_1080, width: 1080, height: 1920}
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  },
+  secret_cookie: 'c_user=secret-fb-story-cookie'
+});
+
+const tiktokVideoStoryPayload = {
+  __DEFAULT_SCOPE__: {
+    'webapp.video-detail': {
+      itemInfo: {
+        itemStruct: {
+          id: TT_STORY_VID_ID,
+          isStory: true,
+          desc: 'TikTok Studio Story Clip',
+          author: {uniqueId: 'studio'},
+          video: {
+            width: 1080,
+            height: 1920,
+            cover: TT_POSTER,
+            bitrateInfo: [
+              {GearName: 'adapt_1080_1', PlayAddr: {Width: 1080, Height: 1920, UrlList: [TT_STORY_1080]}}
+            ]
+          }
+        }
+      }
+    }
+  }
+};
+
+const tiktokPhotoStoryPayload = {
+  __DEFAULT_SCOPE__: {
+    'webapp.video-detail': {
+      itemInfo: {
+        itemStruct: {
+          id: TT_STORY_PHOTO_ID,
+          aweme_type: 40,
+          desc: 'TikTok Studio Photo Story',
+          author: {uniqueId: 'studio'},
+          imagePost: {
+            images: [
+              {
+                imageWidth: 1080,
+                imageHeight: 1920,
+                imageURL: {urlList: [TT_STORY_PHOTO_1080]}
+              }
+            ]
+          }
+        }
+      }
+    }
   }
 };
 
@@ -256,16 +436,37 @@ function createChromeMockInitScript() {
       if (url.hostname.endsWith('cdninstagram.com') || url.hostname.endsWith('fbcdn.net') ||
           url.hostname.endsWith('tiktokcdn.com') || url.hostname === 'preview.redd.it' ||
           url.hostname === 'cdn.bsky.app') {
-        const label = url.pathname.includes('story')
-          ? 'Instagram Story'
-          : url.pathname.includes('reel')
-            ? 'Instagram Reel'
-            : url.pathname.includes('carousel')
-              ? 'Carousel Slide 2'
-              : 'Precision Studio Feed';
-        const c1 = url.pathname.includes('story') ? '#312e81' : '#18181b';
-        const c2 = url.pathname.includes('story') ? '#0f172a' : '#2e1065';
-        return route.fulfill({contentType: 'image/svg+xml', body: makePosterSvg(label, c1, c2)});
+        const label = url.pathname.includes('fb_story_photo')
+          ? 'Facebook Photo Story'
+          : url.pathname.includes('fb_story_vid')
+            ? 'Facebook Video Story'
+            : url.pathname.includes('photo_story')
+              ? 'Instagram Photo Story'
+              : url.pathname.includes('highlight')
+                ? 'Instagram Highlight'
+                : url.pathname.includes('story')
+                  ? 'Instagram Story'
+                  : url.pathname.includes('reel')
+                    ? 'Instagram Reel'
+                    : url.pathname.includes('carousel')
+                      ? 'Carousel Slide 2'
+                      : 'Precision Studio Feed';
+        const c1 = url.pathname.includes('fb_story')
+          ? '#0f4c81'
+          : url.pathname.includes('photo_story')
+            ? '#4c1d95'
+            : url.pathname.includes('story') || url.pathname.includes('highlight')
+              ? '#312e81'
+              : '#18181b';
+        const c2 = url.pathname.includes('fb_story')
+          ? '#09192b'
+          : url.pathname.includes('photo_story')
+            ? '#0f172a'
+            : url.pathname.includes('story') || url.pathname.includes('highlight')
+              ? '#0f172a'
+              : '#2e1065';
+        const isPortraitStory = url.pathname.includes('story') || url.pathname.includes('highlight');
+        return route.fulfill({contentType: 'image/svg+xml', body: makePosterSvg(label, c1, c2, isPortraitStory)});
       }
 
       if (url.hostname === 'www.instagram.com' && url.pathname === '/api/graphql') {
@@ -273,6 +474,9 @@ function createChromeMockInitScript() {
       }
       if (url.hostname === 'www.facebook.com' && url.pathname === '/api/graphql/') {
         return route.fulfill({contentType: 'text/plain; charset=utf-8', body: fbNdjsonBody});
+      }
+      if (url.hostname === 'www.facebook.com' && url.pathname === '/stories/graphql/') {
+        return route.fulfill({contentType: 'text/plain; charset=utf-8', body: fbStoriesRelayBody});
       }
       if (url.hostname === 'bsky.app' && url.pathname.startsWith('/xrpc/app.bsky.feed.getPostThread')) {
         return route.fulfill({contentType: 'application/json', body: JSON.stringify(bskyThreadPayload)});
@@ -346,6 +550,150 @@ function createChromeMockInitScript() {
           body: `<!doctype html><html><head><title>Story</title>${playerCssLink}<script src="/src/pages/socialMain/index.js"></script></head>
             <body style="margin:0;background:#000"><div id="story-wrap" style="position:relative;width:360px;height:640px">
               <video id="standalone-story-video" style="width:100%;height:100%" poster="${IG_STORY_POSTER}" src="blob:https://www.instagram.com/story-standalone"></video>
+            </div></body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.instagram.com' && url.pathname === `/stories/highlights/${IG_HIGHLIGHT_ID}/`) {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Instagram Highlight</title>${playerCssLink}<script src="/src/pages/socialMain/index.js"></script></head>
+            <body style="margin:0;background:#09090b;display:flex;justify-content:center;align-items:center;height:100vh">
+              <div id="ig-highlight-stage" style="position:relative;width:340px;height:600px;border-radius:14px;overflow:hidden;background:#111">
+                <div style="position:absolute;top:0;left:0;right:0;padding:12px;z-index:6;display:flex;flex-direction:column;gap:8px;background:linear-gradient(to bottom,rgba(0,0,0,0.7),transparent)">
+                  <div style="display:flex;gap:4px">
+                    <div role="progressbar" aria-valuenow="55" style="flex:1;height:2px;background:rgba(255,255,255,0.3)"><span style="display:block;width:55%;height:100%;background:#fff"></span></div>
+                    <div role="progressbar" aria-valuenow="0" style="flex:1;height:2px;background:rgba(255,255,255,0.3)"><span style="display:block;width:0%;height:100%;background:#fff"></span></div>
+                  </div>
+                  <div style="display:flex;align-items:center;gap:8px;color:#fff;font:600 12px Inter,sans-serif">
+                    <img alt="studio_creator profile picture" src="${IG_AVATAR}" style="width:32px;height:32px;border-radius:50%">
+                    <span>Studio Highlights · 1/2</span>
+                  </div>
+                </div>
+                <img id="highlight-backdrop" src="${IG_HIGHLIGHT_POSTER}" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover">
+                <video id="highlight-video" style="position:relative;width:100%;height:100%;object-fit:cover" src="blob:https://www.instagram.com/highlight-clip"></video>
+              </div>
+            </body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.instagram.com' && url.pathname === '/stories/photo_artist/') {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Instagram Photo Story</title>${playerCssLink}
+            <style>
+              * { box-sizing: border-box; }
+              body { margin: 0; padding: 24px; background: #09090b; color: #fafafa; font-family: Inter, -apple-system, Segoe UI, sans-serif; display: flex; gap: 28px; align-items: center; justify-content: center; min-height: 100vh; }
+              .tray { display: flex; flex-direction: column; gap: 14px; padding: 14px; background: #121216; border: 1px solid rgba(255,255,255,0.08); border-radius: 14px; width: 200px; }
+              .tray-title { font-size: 12px; font-weight: 600; color: #a1a1aa; text-transform: uppercase; letter-spacing: 0.04em; }
+              .tray-row { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #e4e4e7; }
+              .tray-row img { width: 44px; height: 44px; border-radius: 50%; object-fit: cover; border: 2px solid #818cf8; }
+              .preview-card { width: 150px; height: 220px; border-radius: 10px; overflow: hidden; opacity: 0.55; position: relative; }
+              .preview-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .stage-wrap { position: relative; width: 340px; height: 580px; border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,0.12); background: #121216; box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
+              .stage-wrap > img.story-photo { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .chrome { position: absolute; top: 0; left: 0; right: 0; height: 50px; padding: 10px 12px; background: linear-gradient(to bottom, rgba(0,0,0,0.72), transparent); z-index: 6; display: flex; flex-direction: column; gap: 7px; pointer-events: none; }
+              .bars { display: flex; gap: 4px; }
+              .bar { flex: 1; height: 2px; background: rgba(255,255,255,0.28); border-radius: 2px; overflow: hidden; }
+              .bar > span { display: block; height: 100%; background: #fff; }
+              .hdr { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+              .hdr-left { display: flex; align-items: center; gap: 8px; }
+              .hdr-left img { width: 24px; height: 24px; border-radius: 50%; object-fit: cover; }
+            </style>
+            <script src="/src/pages/socialMain/index.js"></script>
+          </head><body>
+            <nav class="tray" aria-label="Stories tray">
+              <div class="tray-title">Stories Tray</div>
+              <div class="tray-row"><img class="avatar" alt="photo_artist avatar" src="${IG_AVATAR}"><span>@photo_artist</span></div>
+              <div class="tray-row"><img class="avatar" alt="studio_creator avatar" src="${IG_AVATAR}"><span>@studio_creator</span></div>
+              <a class="preview-card" href="/stories/studio_creator/${IG_STORY_ID}/"><img src="${IG_STORY_POSTER}" alt="next story preview"></a>
+            </nav>
+            <div id="ig-photo-story-stage" class="stage-wrap">
+              <div class="chrome">
+                <div class="bars">
+                  <div class="bar" role="progressbar" aria-valuenow="64"><span style="width:64%"></span></div>
+                </div>
+                <div class="hdr">
+                  <div class="hdr-left"><img alt="photo_artist profile picture" src="${IG_AVATAR}"><span>photo_artist · 4m</span></div>
+                  <span>✕</span>
+                </div>
+              </div>
+              <img id="ig-photo-story-img" class="story-photo" src="${IG_PHOTO_STORY_720}" alt="Golden Hour Photo Story">
+            </div>
+          </body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.facebook.com' && url.pathname === `/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_VID_CARD_ID}/`) {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html><head><title>Facebook Video Story</title>${playerCssLink}<script src="/src/pages/socialMain/index.js"></script></head>
+            <body style="margin:0;background:#09090b;display:flex;justify-content:center;align-items:center;height:100vh">
+              <div id="fb-story-vid-stage" style="position:relative;width:340px;height:580px;border-radius:14px;overflow:hidden;background:#111">
+                <video id="fb-story-video" style="width:100%;height:100%;object-fit:cover" poster="${FB_STORY_VID_POSTER}" src="blob:https://www.facebook.com/fb-story-vid"></video>
+              </div>
+            </body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.facebook.com' && url.pathname === `/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_PHOTO_CARD_ID}/`) {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Facebook Photo Story</title>${playerCssLink}
+            <style>
+              * { box-sizing: border-box; }
+              body { margin: 0; padding: 24px; background: #09090b; color: #fafafa; font-family: Inter, -apple-system, Segoe UI, sans-serif; display: flex; gap: 24px; align-items: center; justify-content: center; min-height: 100vh; }
+              .fb-rail { width: 190px; padding: 14px; border-radius: 14px; background: #121216; border: 1px solid rgba(255,255,255,0.08); display: flex; flex-direction: column; gap: 12px; }
+              .fb-rail-item { display: flex; align-items: center; gap: 10px; font-size: 13px; color: #e4e4e7; }
+              .fb-rail-item img { width: 40px; height: 40px; border-radius: 50%; object-fit: cover; border: 2px solid #38bdf8; }
+              .fb-stage { position: relative; width: 340px; height: 580px; border-radius: 14px; overflow: hidden; border: 1px solid rgba(255,255,255,0.12); background: #0b1622; box-shadow: 0 20px 50px rgba(0,0,0,0.55); }
+              .fb-stage > img.fb-photo { width: 100%; height: 100%; object-fit: cover; display: block; }
+              .fb-chrome { position: absolute; top: 0; left: 0; right: 0; height: 50px; padding: 10px 12px; background: linear-gradient(to bottom, rgba(0,0,0,0.72), transparent); z-index: 6; display: flex; flex-direction: column; gap: 7px; pointer-events: none; }
+              .fb-bars { display: flex; gap: 4px; }
+              .fb-bar { flex: 1; height: 2px; background: rgba(255,255,255,0.28); border-radius: 2px; overflow: hidden; }
+              .fb-bar > span { display: block; height: 100%; background: #fff; }
+              .fb-hdr { display: flex; align-items: center; justify-content: space-between; font-size: 12px; font-weight: 600; }
+            </style>
+            <script src="/src/pages/socialMain/index.js"></script>
+          </head><body>
+            <nav class="fb-rail" aria-label="Stories tray">
+              <div style="font-size:12px;font-weight:600;color:#a1a1aa;text-transform:uppercase">Facebook Stories</div>
+              <div class="fb-rail-item"><img alt="Studio Page avatar" src="${FB_POSTER}"><span>Studio Page</span></div>
+            </nav>
+            <div id="fb-story-photo-stage" class="fb-stage">
+              <div class="fb-chrome">
+                <div class="fb-bars">
+                  <div class="fb-bar" role="progressbar" aria-valuenow="100"><span style="width:100%"></span></div>
+                  <div class="fb-bar" role="progressbar" aria-valuenow="52"><span style="width:52%"></span></div>
+                </div>
+                <div class="fb-hdr"><span>Studio Page · 2/2</span><span>✕</span></div>
+              </div>
+              <img id="fb-story-photo-img" class="fb-photo" src="${FB_STORY_PHOTO_720}" alt="Facebook Studio Photo Story">
+            </div>
+          </body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.tiktok.com' && url.pathname === `/@studio/story/${TT_STORY_VID_ID}`) {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html><head><title>TikTok Story</title>${playerCssLink}
+            <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(tiktokVideoStoryPayload)}</script>
+            <script src="/src/pages/socialMain/index.js"></script></head>
+            <body style="margin:0;background:#000"><div id="tt-story-wrap" style="position:relative;width:360px;height:640px">
+              <video id="tt-story-video" style="width:100%;height:100%" poster="${TT_POSTER}" src="blob:https://www.tiktok.com/story-clip"></video>
+            </div></body></html>`
+        });
+      }
+
+      if (url.hostname === 'www.tiktok.com' && url.pathname === `/@studio/story/${TT_STORY_PHOTO_ID}`) {
+        return route.fulfill({
+          contentType: 'text/html',
+          body: `<!doctype html><html><head><title>TikTok Photo Story</title>${playerCssLink}
+            <script id="__UNIVERSAL_DATA_FOR_REHYDRATION__" type="application/json">${JSON.stringify(tiktokPhotoStoryPayload)}</script>
+            <script src="/src/pages/socialMain/index.js"></script></head>
+            <body style="margin:0;background:#000"><div id="tt-photo-story-wrap" style="position:relative;width:360px;height:640px">
+              <img id="tt-photo-story-img" style="width:100%;height:100%;object-fit:cover" src="${TT_STORY_PHOTO_1080}" alt="TikTok Photo Story">
             </div></body></html>`
         });
       }
@@ -725,8 +1073,177 @@ function createChromeMockInitScript() {
     await popup.waitForFunction(() => document.querySelectorAll('.qualities-list .quality-row').length === 0);
     assert.match(await popup.locator('.profile-scan-status').innerText(), /Scroll a video into view on Instagram\. Visible videos are detected automatically\./);
 
+    // 8. Instagram Highlight video Story (/stories/highlights/<hid>/) via GraphQL xdt_api__v1__feed__reels_media__connection
+    const hlPage = await context.newPage();
+    await hlPage.setViewportSize({width: 480, height: 680});
+    await hlPage.goto(`https://www.instagram.com/stories/highlights/${IG_HIGHLIGHT_ID}/`);
+    await hlPage.evaluate(async () => {
+      await (await fetch('/api/graphql')).json();
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      installMediaDetection();
+    });
+    const hlPill = hlPage.locator('#ig-highlight-stage .mediaflow-download-pill');
+    await hlPill.waitFor();
+    assert.equal(await hlPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54, 'Highlight Story pill must clear progress bar at top: 54px');
+    await hlPill.locator('.mediaflow-download').click();
+    await hlPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const hlEnqueued = await hlPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(hlEnqueued.url, IG_HIGHLIGHT_1080);
+    assert.equal(hlEnqueued.format, 'mp4');
+    assert.equal(hlEnqueued.pageUrl, `https://www.instagram.com/stories/highlights/${IG_HIGHLIGHT_ID}/${IG_HIGHLIGHT_VID_ID}/`);
+
+    // 9. Instagram Photo Story (/stories/photo_artist/) -> single stage pill at top: 54px, tray avatars ignored, JPG download queued
+    const igPhotoPage = await context.newPage();
+    await igPhotoPage.setViewportSize({width: 720, height: 640});
+    await igPhotoPage.goto('https://www.instagram.com/stories/photo_artist/');
+    await igPhotoPage.evaluate(async () => {
+      await (await fetch('/api/graphql')).json();
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      const {installDownloadBadges} = await import('/assets/js/download-badges.js');
+      installMediaDetection();
+      await installDownloadBadges();
+    });
+    const igPhotoPill = igPhotoPage.locator('#ig-photo-story-stage .mediaflow-download-pill');
+    const igPhotoBtn = igPhotoPill.locator('.mediaflow-download');
+    const igPhotoQuality = igPhotoPill.locator('.mediaflow-download-quality');
+    const igPhotoMenu = igPhotoPill.locator('.mediaflow-quality-menu');
+    await igPhotoPill.waitFor();
+    assert.equal(await igPhotoPage.locator('.mediaflow-download-pill').count(), 1, 'Story tray avatars and preview cards must never receive download buttons');
+    assert.equal(await igPhotoPill.getAttribute('data-player-fallback'), null);
+    assert.equal(await igPhotoPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54, 'Instagram Photo Story pill must sit at top: 54px');
+    await igPhotoBtn.hover();
+    await igPhotoPage.waitForFunction(() => document.querySelector('#ig-photo-story-stage .mediaflow-download-pill').getBoundingClientRect().width > 120);
+    await igPhotoQuality.click();
+    await igPhotoMenu.waitFor();
+    const igPhotoOpts = (await igPhotoMenu.getByRole('button').allTextContents()).map(s => s.trim());
+    assert.deepEqual(igPhotoOpts, ['1080p JPG']);
+
+    // Capture Screenshot: Instagram Photo Story viewer with tray avatars ignored & 1080p JPG menu open at top: 54px.
+    await igPhotoPage.screenshot({path: path.join(screenshotDir, 'story-ig-photo-viewer.png'), animations: 'disabled'});
+
+    // Capture snapshot for Studio Dark Popup Photo Story check below
+    const igPhotoSnapshot = await igPhotoPage.evaluate(() => new Promise(resolve => {
+      for (const fn of window.runtimeListeners) fn({command: 'get_generic_video_info'}, {id: 'social-e2e-test'}, resolve);
+    }));
+    assert.equal(igPhotoSnapshot.site, 'instagram');
+    assert.equal(igPhotoSnapshot.videoInfos.length, 1);
+    assert.equal(igPhotoSnapshot.videoInfos[0].format, 'jpg');
+
+    await igPhotoMenu.getByRole('button', {name: '1080p JPG'}).click();
+    await igPhotoBtn.click();
+    await igPhotoPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const igPhotoEnqueued = await igPhotoPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(igPhotoEnqueued.url, IG_PHOTO_STORY_1080, 'Photo Story must prefer highest-res captured CDN candidate (1080p over DOM 720p)');
+    assert.equal(igPhotoEnqueued.format, 'jpg');
+    assert.equal(igPhotoEnqueued.outputFormat, 'source');
+    assert.equal(igPhotoEnqueued.pageUrl, `https://www.instagram.com/stories/photo_artist/${IG_PHOTO_STORY_ID}/`);
+
+    // 10. Facebook Stories with base64 card IDs — BOTH Video Story AND Photo Story
+    const fbStoryVidPage = await context.newPage();
+    await fbStoryVidPage.setViewportSize({width: 480, height: 660});
+    await fbStoryVidPage.goto(`https://www.facebook.com/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_VID_CARD_ID}/`);
+    await fbStoryVidPage.evaluate(async () => {
+      await (await fetch('/stories/graphql/')).text();
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      installMediaDetection();
+    });
+    assert.equal((await fbStoryVidPage.evaluate(() => window.bridgeEvents.join(''))).includes('secret-fb-story-cookie'), false);
+    const fbStoryVidPill = fbStoryVidPage.locator('#fb-story-vid-stage .mediaflow-download-pill');
+    await fbStoryVidPill.waitFor();
+    assert.equal(await fbStoryVidPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54);
+    await fbStoryVidPill.locator('.mediaflow-download').click();
+    await fbStoryVidPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const fbStoryVidEnqueued = await fbStoryVidPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(fbStoryVidEnqueued.url, FB_STORY_HD);
+    assert.equal(fbStoryVidEnqueued.format, 'mp4');
+    assert.equal(fbStoryVidEnqueued.pageUrl, `https://www.facebook.com/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_VID_CARD_ID}/`);
+
+    const fbStoryPhotoPage = await context.newPage();
+    await fbStoryPhotoPage.setViewportSize({width: 700, height: 640});
+    await fbStoryPhotoPage.goto(`https://www.facebook.com/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_PHOTO_CARD_ID}/`);
+    await fbStoryPhotoPage.evaluate(async () => {
+      await (await fetch('/stories/graphql/')).text();
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      installMediaDetection();
+    });
+    const fbStoryPhotoPill = fbStoryPhotoPage.locator('#fb-story-photo-stage .mediaflow-download-pill');
+    const fbStoryPhotoBtn = fbStoryPhotoPill.locator('.mediaflow-download');
+    const fbStoryPhotoQuality = fbStoryPhotoPill.locator('.mediaflow-download-quality');
+    const fbStoryPhotoMenu = fbStoryPhotoPill.locator('.mediaflow-quality-menu');
+    await fbStoryPhotoPill.waitFor();
+    assert.equal(await fbStoryPhotoPage.locator('.mediaflow-download-pill').count(), 1, 'Facebook Story rail avatars must never receive download buttons');
+    assert.equal(await fbStoryPhotoPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54);
+    await fbStoryPhotoBtn.hover();
+    await fbStoryPhotoPage.waitForFunction(() => document.querySelector('#fb-story-photo-stage .mediaflow-download-pill').getBoundingClientRect().width > 120);
+    await fbStoryPhotoQuality.click();
+    await fbStoryPhotoMenu.waitFor();
+    assert.deepEqual((await fbStoryPhotoMenu.getByRole('button').allTextContents()).map(s => s.trim()), ['1080p JPG']);
+
+    // Capture Screenshot: Facebook base64 Photo Story viewer with 1080p JPG menu at top: 54px.
+    await fbStoryPhotoPage.screenshot({path: path.join(screenshotDir, 'story-fb-base64-photo.png'), animations: 'disabled'});
+
+    await fbStoryPhotoMenu.getByRole('button', {name: '1080p JPG'}).click();
+    await fbStoryPhotoBtn.click();
+    await fbStoryPhotoPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const fbStoryPhotoEnqueued = await fbStoryPhotoPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(fbStoryPhotoEnqueued.url, FB_STORY_PHOTO_1080);
+    assert.equal(fbStoryPhotoEnqueued.format, 'jpg');
+    assert.equal(fbStoryPhotoEnqueued.outputFormat, 'source');
+    assert.equal(fbStoryPhotoEnqueued.pageUrl, `https://www.facebook.com/stories/${FB_STORY_BUCKET_ID}/${FB_STORY_PHOTO_CARD_ID}/`);
+
+    // 11. TikTok Stories (/@studio/story/<id>) — both Video Story and Photo Story
+    const ttStoryPage = await context.newPage();
+    await ttStoryPage.setViewportSize({width: 420, height: 700});
+    await ttStoryPage.goto(`https://www.tiktok.com/@studio/story/${TT_STORY_VID_ID}`);
+    await ttStoryPage.evaluate(async () => {
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      installMediaDetection();
+    });
+    const ttStoryPill = ttStoryPage.locator('#tt-story-wrap .mediaflow-download-pill');
+    await ttStoryPill.waitFor();
+    assert.equal(await ttStoryPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54, 'TikTok Story pill must sit at top: 54px');
+    await ttStoryPill.locator('.mediaflow-download').click();
+    await ttStoryPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const ttStoryEnqueued = await ttStoryPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(ttStoryEnqueued.url, TT_STORY_1080);
+    assert.equal(ttStoryEnqueued.format, 'mp4');
+
+    const ttPhotoStoryPage = await context.newPage();
+    await ttPhotoStoryPage.setViewportSize({width: 420, height: 700});
+    await ttPhotoStoryPage.goto(`https://www.tiktok.com/@studio/story/${TT_STORY_PHOTO_ID}`);
+    await ttPhotoStoryPage.evaluate(async () => {
+      const {installMediaDetection} = await import('/assets/js/media-detection.js');
+      installMediaDetection();
+    });
+    const ttPhotoPill = ttPhotoStoryPage.locator('#tt-photo-story-wrap .mediaflow-download-pill');
+    await ttPhotoPill.waitFor();
+    assert.equal(await ttPhotoPill.evaluate(n => parseFloat(getComputedStyle(n).top)), 54);
+    await ttPhotoPill.locator('.mediaflow-download').click();
+    await ttPhotoStoryPage.waitForFunction(() => window.messages.some(m => m.type === 'download-queue-enqueue'));
+    const ttPhotoEnqueued = await ttPhotoStoryPage.evaluate(() => window.messages.find(m => m.type === 'download-queue-enqueue'));
+    assert.equal(ttPhotoEnqueued.url, TT_STORY_PHOTO_1080);
+    assert.equal(ttPhotoEnqueued.format, 'jpg');
+    assert.equal(ttPhotoEnqueued.outputFormat, 'source');
+
+    // 12. Real Popup rendering Photo Story snapshot (Visible Instagram stories, JPG badge, Download JPG)
+    await popup.evaluate(photoSnap => {
+      window.popupEnqueues = [];
+      window.socialSnapshot = photoSnap;
+      chrome.tabs.query = (_, cb) => cb([{id: 1, url: photoSnap.pageUrl, title: 'Instagram Photo Story'}]);
+      for (const fn of window.popupRuntimeListeners) fn({type: 'media-detection-updated', tabId: 1});
+    }, igPhotoSnapshot);
+    await popup.waitForSelector('.qualities-list .quality-row');
+    assert.match(await popup.locator('.video-detected-box .section-title').innerText(), /Visible Instagram stories/);
+    assert.equal((await popup.locator('.format-badge').first().innerText()).trim().toUpperCase(), 'JPG');
+    assert.match(await popup.locator('.btn-download-action').first().innerText(), /Download JPG/);
+    await popup.locator('.btn-download-action').first().click();
+    const popupPhotoQueued = await popup.evaluate(() => window.popupEnqueues[0]);
+    assert.equal(popupPhotoQueued.url, IG_PHOTO_STORY_1080);
+    assert.equal(popupPhotoQueued.format, 'jpg');
+    assert.equal(popupPhotoQueued.outputFormat, 'source');
+
     assert.deepEqual(errors, [], `Unexpected page errors: ${errors.join('; ')}`);
-    console.log('PASS: Social E2E pipeline (Instagram feed/Reels/Carousel/Stories, Facebook NDJSON, TikTok SSR, Reddit Shadow DOM, Bluesky HLS, Matte Carbon pills/badges, Studio Dark Popup).');
+    console.log('PASS: Social E2E pipeline (Instagram feed/Reels/Carousel/Stories/Highlights/Photo Story, Facebook NDJSON & base64 Video/Photo Stories, TikTok SSR & Video/Photo Stories, Reddit Shadow DOM, Bluesky HLS, Matte Carbon pills/badges, Studio Dark Popup).');
   } finally {
     await browser.close();
   }

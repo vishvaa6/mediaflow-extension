@@ -13,6 +13,8 @@ import {
   socialPost,
   socialVideoKey,
   socialMediaUrl,
+  socialImageUrl,
+  isStoryImageFormat,
   socialThumbnailUrl,
   extractSocialMedia,
   extractSocialMediaFromHtml,
@@ -20,8 +22,13 @@ import {
   expandSocialPlaylist,
   parseSocialPayloadText
 } from '../assets/js/social-media.js';
-import {visibleSocialPlayers, sameSocialThumbnail} from '../assets/js/social-viewport.js';
+import {visibleSocialPlayers, sameSocialThumbnail, isStoryUrl} from '../assets/js/social-viewport.js';
 import {socialDetector, installSocialDetection} from '../assets/js/social-detection.js';
+import {createMediaDiscovery} from '../assets/js/media-discovery.js';
+import {bestPlayerDownload} from '../assets/js/player-download-button.js';
+import {createFileSaver} from '../assets/js/file-saver.js';
+import {buildQueueRoutes} from '../assets/js/message-router.js';
+import {normalizeFormat} from '../src/pages/popup/format.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, '..');
@@ -1308,5 +1315,580 @@ test('installSocialDetection bridges socialMain events, reports viewport snapsho
       if (desc) Object.defineProperty(globalThis, k, desc);
       else delete globalThis[k];
     }
+  }
+});
+
+test('Story and Highlight URL parsing covers Instagram Highlights, username buckets, Facebook base64 cards/buckets, and TikTok Stories', () => {
+  // Instagram Highlights & username-only Story buckets
+  const igHighlightSlide = socialPost('https://www.instagram.com/stories/highlights/17891234567890/3399123456789012345/');
+  assert.equal(igHighlightSlide.kind, 'story');
+  assert.equal(igHighlightSlide.bucketId, '17891234567890');
+  assert.equal(igHighlightSlide.id, '3399123456789012345');
+  assert.equal(igHighlightSlide.isBucket, undefined);
+  assert.equal(igHighlightSlide.key, 'instagram:story:3399123456789012345');
+
+  const igHighlightBucket = socialPost('https://www.instagram.com/stories/highlights/17891234567890/');
+  assert.equal(igHighlightBucket.kind, 'story');
+  assert.equal(igHighlightBucket.bucketId, '17891234567890');
+  assert.equal(igHighlightBucket.id, '17891234567890');
+  assert.equal(igHighlightBucket.isBucket, true);
+  assert.equal(igHighlightBucket.key, 'instagram:story:highlight:17891234567890');
+
+  const igUserBucket = socialPost('https://www.instagram.com/stories/Studio_Creator/');
+  assert.equal(igUserBucket.kind, 'story');
+  assert.equal(igUserBucket.user, 'Studio_Creator');
+  assert.equal(igUserBucket.id, 'studio_creator');
+  assert.equal(igUserBucket.isBucket, true);
+  assert.equal(igUserBucket.key, 'instagram:story:user:studio_creator');
+  assert.equal(socialPost('https://www.instagram.com/stories/highlights/'), null);
+
+  // Facebook Stories: bucket + base64 card ID (including URL-encoded = and +-)
+  const fbCard = socialPost('https://www.facebook.com/stories/10001234567890/UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjE%3D/');
+  assert.equal(fbCard.kind, 'story');
+  assert.equal(fbCard.bucketId, '10001234567890');
+  assert.equal(fbCard.id, 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjE=');
+  assert.equal(fbCard.isBucket, undefined);
+  assert.equal(fbCard.key, 'facebook:story:UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjE=');
+
+  const fbBucket = socialPost('https://www.facebook.com/stories/10001234567890/');
+  assert.equal(fbBucket.kind, 'story');
+  assert.equal(fbBucket.bucketId, '10001234567890');
+  assert.equal(fbBucket.isBucket, true);
+  assert.equal(fbBucket.key, 'facebook:story:bucket:10001234567890');
+  assert.equal(socialPost('https://www.facebook.com/stories/create/'), null);
+
+  // TikTok Stories
+  const ttUserStory = socialPost('https://www.tiktok.com/@studio_user/story/7411223344556677889');
+  assert.equal(ttUserStory.kind, 'story');
+  assert.equal(ttUserStory.user, 'studio_user');
+  assert.equal(ttUserStory.id, '7411223344556677889');
+  assert.equal(ttUserStory.key, 'tiktok:7411223344556677889');
+
+  const ttDirectStory = socialPost('https://www.tiktok.com/story/7411223344556677889');
+  assert.equal(ttDirectStory.kind, 'story');
+  assert.equal(ttDirectStory.key, 'tiktok:7411223344556677889');
+
+  assert.equal(isStoryUrl('https://www.instagram.com/stories/highlights/1789/'), true);
+  assert.equal(isStoryUrl('https://www.facebook.com/stories/1000/Uzpf123=/'), true);
+  assert.equal(isStoryUrl('https://www.tiktok.com/@studio/story/7411223344556677889'), true);
+  assert.equal(isStoryUrl('https://www.instagram.com/reel/C8abc123/'), false);
+});
+
+test('Instagram GraphQL xdt_api__v1__feed__reels_media__connection extracts Highlight video + photo Stories and socialMain captures bucket metadata', () => {
+  const gqlHighlight = {
+    data: {
+      xdt_api__v1__feed__reels_media__connection: {
+        edges: [
+          {
+            node: {
+              id: 'highlight:17891234567890',
+              title: 'Studio Tour',
+              user: {pk: '998877', username: 'studio_creator'},
+              items: [
+                {
+                  pk: '3399000000000000001',
+                  id: '3399000000000000001_998877',
+                  caption: {text: 'Highlight video slide'},
+                  image_versions2: {
+                    candidates: [{url: 'https://scontent.cdninstagram.com/v/t51/hl_vid_thumb.jpg', width: 1080, height: 1920}]
+                  },
+                  video_versions: [
+                    {url: 'https://scontent.cdninstagram.com/v/t50/hl_vid_1080.mp4', width: 1080, height: 1920},
+                    {url: 'https://scontent.cdninstagram.com/v/t50/hl_vid_720.mp4', width: 720, height: 1280}
+                  ]
+                },
+                {
+                  pk: '3399000000000000002',
+                  id: '3399000000000000002_998877',
+                  accessibility_caption: 'Highlight photo slide',
+                  image_versions2: {
+                    candidates: [
+                      {url: 'https://scontent.cdninstagram.com/v/t51/hl_photo_640.jpg', width: 640, height: 1138},
+                      {url: 'https://scontent.cdninstagram.com/v/t51/hl_photo_1080.webp', width: 1080, height: 1920}
+                    ]
+                  }
+                }
+              ]
+            }
+          }
+        ]
+      }
+    }
+  };
+
+  // Concrete Highlight video slide
+  const vidSlide = extractSocialMedia(gqlHighlight, 'https://www.instagram.com/stories/highlights/17891234567890/3399000000000000001/');
+  assert.equal(vidSlide.length, 2);
+  assert.deepEqual(vidSlide.map(v => v.quality), [1080, 720]);
+  assert.equal(vidSlide[0].kind, 'story');
+  assert.equal(vidSlide[0].mediaKind, 'video');
+  assert.equal(vidSlide[0].bucketId, '17891234567890');
+  assert.equal(vidSlide[0].slideIndex, 1);
+  assert.equal(vidSlide[0].slideCount, 2);
+
+  // Concrete Highlight photo slide picks highest-res candidate (1080 WEBP, NOT 640 JPG)
+  const photoSlide = extractSocialMedia(gqlHighlight, 'https://www.instagram.com/stories/highlights/17891234567890/3399000000000000002/');
+  assert.equal(photoSlide.length, 1);
+  assert.equal(photoSlide[0].videoUrl, 'https://scontent.cdninstagram.com/v/t51/hl_photo_1080.webp');
+  assert.equal(photoSlide[0].format, 'webp');
+  assert.equal(photoSlide[0].quality, 1080);
+  assert.equal(photoSlide[0].mediaKind, 'image');
+  assert.equal(photoSlide[0].slideIndex, 2);
+
+  // Highlight bucket URL extracts both slides with concrete per-slide pageUrls
+  const bucketSlides = extractSocialMedia(gqlHighlight, 'https://www.instagram.com/stories/highlights/17891234567890/');
+  assert.equal(bucketSlides.length, 3);
+  assert.ok(bucketSlides.some(v => v.pageUrl.endsWith('/3399000000000000001/') && v.format === 'mp4'));
+  assert.ok(bucketSlides.some(v => v.pageUrl.endsWith('/3399000000000000002/') && v.format === 'webp'));
+
+  // socialMain/index.js VM harness captures GraphQL Highlights & publishes by bucketId / user
+  const code = fs.readFileSync(path.join(repoRoot, 'src/pages/socialMain/index.js'), 'utf8');
+  const listeners = new Map();
+  const dispatched = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: {},
+    querySelectorAll: () => [{
+      nodeType: 1,
+      tagName: 'SCRIPT',
+      id: '',
+      getAttribute: n => (n === 'type' ? 'application/json' : null),
+      hasAttribute: n => n === 'data-sjs',
+      textContent: JSON.stringify(gqlHighlight)
+    }],
+    addEventListener: (t, fn) => { listeners.set(t, [...(listeners.get(t) || []), fn]); },
+    dispatchEvent: ev => { dispatched.push(ev); for (const fn of listeners.get(ev.type) || []) fn(ev); return true; }
+  };
+  const sandbox = {
+    location: {hostname: 'www.instagram.com', pathname: '/stories/highlights/17891234567890/', href: 'https://www.instagram.com/stories/highlights/17891234567890/'},
+    document: doc,
+    window: {fetch: async () => ({ok: true, clone: () => ({text: async () => ''})})},
+    history: {pushState() {}, replaceState() {}},
+    XMLHttpRequest: class { open() {} addEventListener() {} },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    Event: class { constructor(type) { this.type = type; } },
+    URL, atob, JSON, Map, Set, WeakSet, Reflect, Promise, Object, Array, Number, String, Boolean, Math
+  };
+  vm.runInNewContext(code, sandbox);
+
+  doc.dispatchEvent(new sandbox.CustomEvent('mediaflow:social:request', {
+    detail: JSON.stringify({postIds: ['17891234567890'], keys: ['instagram:story:highlight:17891234567890']})
+  }));
+  const posts = JSON.parse(dispatched.filter(e => e.type === 'mediaflow:social:media').at(-1).detail).posts;
+  const vidRec = posts.find(p => p.id === '3399000000000000001');
+  const imgRec = posts.find(p => p.id === '3399000000000000002');
+  assert.ok(vidRec && imgRec);
+  assert.equal(vidRec.bucketId, '17891234567890');
+  assert.equal(vidRec.mediaKind, 'video');
+  assert.equal(vidRec.pageUrl, 'https://www.instagram.com/stories/highlights/17891234567890/3399000000000000001/');
+  assert.equal(imgRec.bucketId, '17891234567890');
+  assert.equal(imgRec.mediaKind, 'image');
+  assert.equal(imgRec.variants[0].format, 'webp');
+  assert.equal(imgRec.slideIndex, 2);
+  assert.equal(imgRec.slideCount, 2);
+});
+
+test('Facebook Stories unified_stories + attachments[].media extract Video and Photo cards with base64 IDs in social-media.js and socialMain', async () => {
+  const bucketId = '10001234567890';
+  const vidCardId = 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjE=';
+  const photoCardId = 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwOjI=';
+  const fbStoryPayload = {
+    data: {
+      bucket: {
+        id: bucketId,
+        story_bucket_owner: {id: bucketId, name: 'Studio Page'},
+        unified_stories: {
+          edges: [
+            {
+              node: {
+                id: vidCardId,
+                attachments: [
+                  {
+                    media: {
+                      __typename: 'Video',
+                      id: '776655443322',
+                      width: 1080,
+                      height: 1920,
+                      preferred_thumbnail: {image: {uri: 'https://scontent.xx.fbcdn.net/v/t15/fb_story_vid_112233.jpg'}},
+                      browser_native_hd_url: 'https://video.xx.fbcdn.net/v/t42/fb_story_hd.mp4',
+                      browser_native_sd_url: 'https://video.xx.fbcdn.net/v/t42/fb_story_sd.mp4'
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              node: {
+                id: photoCardId,
+                attachments: [
+                  {
+                    media: {
+                      __typename: 'Photo',
+                      id: '887766554433',
+                      accessibility_caption: 'Studio desk photo',
+                      image: {uri: 'https://scontent.xx.fbcdn.net/v/t39/fb_story_photo_720.jpg', width: 720, height: 1280},
+                      full_width_image: {uri: 'https://scontent.xx.fbcdn.net/v/t39/fb_story_photo_1080.jpg', width: 1080, height: 1920}
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  };
+
+  // Video Story card
+  const fbVid = extractSocialMedia(fbStoryPayload, `https://www.facebook.com/stories/${bucketId}/${vidCardId}/`);
+  assert.equal(fbVid.length, 2);
+  assert.equal(fbVid[0].kind, 'story');
+  assert.equal(fbVid[0].mediaKind, 'video');
+  assert.equal(fbVid[0].bucketId, bucketId);
+  assert.ok(fbVid.some(v => v.videoUrl.endsWith('fb_story_hd.mp4')));
+
+  // Photo Story card prefers full_width_image (1080 > 720)
+  const fbPhoto = extractSocialMedia(fbStoryPayload, `https://www.facebook.com/stories/${bucketId}/${photoCardId}/`);
+  assert.equal(fbPhoto.length, 1);
+  assert.equal(fbPhoto[0].videoUrl, 'https://scontent.xx.fbcdn.net/v/t39/fb_story_photo_1080.jpg');
+  assert.equal(fbPhoto[0].format, 'jpg');
+  assert.equal(fbPhoto[0].quality, 1080);
+  assert.equal(fbPhoto[0].mediaKind, 'image');
+
+  // socialMain/index.js captures /stories/ fetch response with base64 card IDs
+  const code = fs.readFileSync(path.join(repoRoot, 'src/pages/socialMain/index.js'), 'utf8');
+  const listeners = new Map();
+  const dispatched = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: {},
+    querySelectorAll: () => [],
+    addEventListener: (t, fn) => { listeners.set(t, [...(listeners.get(t) || []), fn]); },
+    dispatchEvent: ev => { dispatched.push(ev); for (const fn of listeners.get(ev.type) || []) fn(ev); return true; }
+  };
+  const sandbox = {
+    location: {hostname: 'www.facebook.com', pathname: `/stories/${bucketId}/${vidCardId}/`, href: `https://www.facebook.com/stories/${bucketId}/${vidCardId}/`},
+    document: doc,
+    window: {fetch: async () => ({ok: true, clone: () => ({text: async () => `for (;;);${JSON.stringify(fbStoryPayload)}`})})},
+    history: {pushState() {}, replaceState() {}},
+    XMLHttpRequest: class { open() {} addEventListener() {} },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    Event: class { constructor(type) { this.type = type; } },
+    URL, atob, JSON, Map, Set, WeakSet, Reflect, Promise, Object, Array, Number, String, Boolean, Math
+  };
+  vm.runInNewContext(code, sandbox);
+  await sandbox.window.fetch(`https://www.facebook.com/stories/${bucketId}/`);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  const posts = JSON.parse(dispatched.filter(e => e.type === 'mediaflow:social:media').at(-1).detail).posts;
+  const fbVidRec = posts.find(p => p.id === vidCardId);
+  const fbPhotoRec = posts.find(p => p.id === photoCardId);
+  assert.ok(fbVidRec, 'base64 Facebook Story video card must be captured');
+  assert.equal(fbVidRec.mediaKind, 'video');
+  assert.equal(fbVidRec.pageUrl, `https://www.facebook.com/stories/${bucketId}/${vidCardId}/`);
+  assert.ok(fbPhotoRec, 'base64 Facebook Story photo card must be captured');
+  assert.equal(fbPhotoRec.mediaKind, 'image');
+  assert.equal(fbPhotoRec.variants[0].videoUrl, 'https://scontent.xx.fbcdn.net/v/t39/fb_story_photo_1080.jpg');
+});
+
+test('TikTok Stories extract both Video Stories and Photo Stories (imagePost.images)', () => {
+  const ttVideoStoryId = '7411223344556677881';
+  const ttPhotoStoryId = '7411223344556677882';
+  const payload = {
+    itemList: [
+      {
+        id: ttVideoStoryId,
+        isStory: true,
+        desc: 'TikTok video story',
+        author: {uniqueId: 'studio'},
+        video: {
+          width: 720,
+          height: 1280,
+          playAddr: 'https://v16-webapp-prime.tiktokcdn.com/video/tos/useast2a/story_vid/?mime_type=video_mp4'
+        }
+      },
+      {
+        id: ttPhotoStoryId,
+        aweme_type: 40,
+        desc: 'TikTok photo story',
+        author: {uniqueId: 'studio'},
+        imagePost: {
+          images: [
+            {
+              imageWidth: 1080,
+              imageHeight: 1920,
+              imageURL: {urlList: ['https://p16-sign-va.tiktokcdn.com/tos-useast2a-i-photomode/story_photo.jpeg']}
+            }
+          ]
+        }
+      }
+    ]
+  };
+
+  const vidRes = extractSocialMedia(payload, `https://www.tiktok.com/@studio/story/${ttVideoStoryId}`);
+  assert.equal(vidRes.length, 1);
+  assert.equal(vidRes[0].format, 'mp4');
+  assert.equal(vidRes[0].kind, 'story');
+
+  const photoRes = extractSocialMedia(payload, `https://www.tiktok.com/story/${ttPhotoStoryId}`);
+  assert.equal(photoRes.length, 1);
+  assert.equal(photoRes[0].format, 'jpg');
+  assert.equal(photoRes[0].mediaKind, 'image');
+  assert.equal(photoRes[0].quality, 1080);
+
+  // Regular TikTok video URL must NOT extract photo-only imagePost
+  assert.deepEqual(extractSocialMedia(payload, `https://www.tiktok.com/@studio/video/${ttPhotoStoryId}`), []);
+});
+
+test('Story viewport detection handles posterless Story video stage img, progress-bar slide matching, and strict Photo Story detection', () => {
+  const view = makeView({width: 1280, height: 800});
+
+  // 1. Story <video> with no poster attribute matches prominent stage <img> (>=160px) and ignores 32px avatar
+  const vidStoryDoc = makeDocument({title: 'Highlight'});
+  const stage = makeNode({tag: 'div', parent: vidStoryDoc.body, ownerDocument: vidStoryDoc, rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640}});
+  makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/t51/11111111_avatar.jpg', alt: 'author avatar'},
+    parent: stage,
+    ownerDocument: vidStoryDoc,
+    rect: {left: 472, top: 96, right: 504, bottom: 128, width: 32, height: 32}
+  });
+  makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent-iad3-1.cdninstagram.com/v/t51/88990011_stage_poster.jpg?oh=1'},
+    parent: stage,
+    ownerDocument: vidStoryDoc,
+    rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640}
+  });
+  makeNode({
+    tag: 'video',
+    attrs: {src: 'blob:https://www.instagram.com/story'},
+    parent: stage,
+    ownerDocument: vidStoryDoc,
+    rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640},
+    extra: {paused: false, ended: false}
+  });
+  const observedHighlight = {
+    posts: [
+      {
+        site: 'instagram',
+        kind: 'story',
+        mediaKind: 'video',
+        id: '3399000001',
+        code: '3399000001',
+        bucketId: '17891234',
+        slideIndex: 1,
+        slideCount: 2,
+        pageUrl: 'https://www.instagram.com/stories/highlights/17891234/3399000001/',
+        thumbnail: 'https://scontent.cdninstagram.com/v/t51/99999999_slide1.jpg',
+        variants: [{videoUrl: 'https://scontent.cdninstagram.com/v/t50/slide1.mp4', quality: 1080, format: 'mp4'}]
+      },
+      {
+        site: 'instagram',
+        kind: 'story',
+        mediaKind: 'video',
+        id: '3399000002',
+        code: '3399000002',
+        bucketId: '17891234',
+        slideIndex: 2,
+        slideCount: 2,
+        pageUrl: 'https://www.instagram.com/stories/highlights/17891234/3399000002/',
+        thumbnail: 'https://scontent-lax3-2.cdninstagram.com/v/t51/88990011_stage_poster.jpg?oh=2',
+        variants: [{videoUrl: 'https://scontent.cdninstagram.com/v/t50/slide2.mp4', quality: 1080, format: 'mp4'}]
+      }
+    ]
+  };
+  const matched = visibleSocialPlayers(vidStoryDoc, 'https://www.instagram.com/stories/highlights/17891234/', view, observedHighlight);
+  assert.equal(matched.length, 1);
+  assert.equal(matched[0].pageUrl, 'https://www.instagram.com/stories/highlights/17891234/3399000002/');
+  assert.deepEqual(matched[0].pillOffset, {top: 54, right: 12});
+
+  // 2. Bucket + progress-bar active slide index match (even with no poster or stage img)
+  const progDoc = makeDocument({title: 'Highlight Bucket'});
+  const progStage = makeNode({tag: 'div', parent: progDoc.body, ownerDocument: progDoc, rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640}});
+  makeNode({tag: 'div', attrs: {role: 'progressbar', 'aria-valuenow': '100'}, parent: progStage, ownerDocument: progDoc});
+  makeNode({tag: 'div', attrs: {role: 'progressbar', 'aria-valuenow': '42'}, parent: progStage, ownerDocument: progDoc});
+  makeNode({
+    tag: 'video',
+    attrs: {src: 'blob:https://www.instagram.com/story2'},
+    parent: progStage,
+    ownerDocument: progDoc,
+    rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640},
+    extra: {paused: false, ended: false}
+  });
+  const progPlayers = visibleSocialPlayers(progDoc, 'https://www.instagram.com/stories/highlights/17891234/', view, observedHighlight);
+  assert.equal(progPlayers.length, 1);
+  assert.equal(progPlayers[0].pageUrl, 'https://www.instagram.com/stories/highlights/17891234/3399000002/');
+
+  // 3. Photo Story detection: detects single stage <img> (>=200x260), ignores tray/avatars, prefers captured highest-res CDN photo
+  const photoDoc = makeDocument({title: 'Photo Story'});
+  const tray = makeNode({tag: 'nav', attrs: {'aria-label': 'Stories tray'}, parent: photoDoc.body, ownerDocument: photoDoc});
+  makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/t51/tray_thumb.jpg'},
+    parent: tray,
+    ownerDocument: photoDoc,
+    rect: {left: 20, top: 20, right: 260, bottom: 320, width: 240, height: 300}
+  });
+  const photoWrap = makeNode({tag: 'div', parent: photoDoc.body, ownerDocument: photoDoc, rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640}});
+  makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/t51/avatar_small.jpg', alt: 'profile picture'},
+    parent: photoWrap,
+    ownerDocument: photoDoc,
+    rect: {left: 472, top: 96, right: 504, bottom: 128, width: 32, height: 32}
+  });
+  const stagePhotoImg = makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/t51/photo_dom_720.jpg'},
+    parent: photoWrap,
+    ownerDocument: photoDoc,
+    rect: {left: 460, top: 80, right: 820, bottom: 720, width: 360, height: 640},
+    extra: {currentSrc: 'https://scontent.cdninstagram.com/v/t51/photo_dom_720.jpg', naturalWidth: 720, naturalHeight: 1280}
+  });
+  const observedPhoto = {
+    posts: [{
+      site: 'instagram',
+      kind: 'story',
+      mediaKind: 'image',
+      id: '3399000009',
+      code: '3399000009',
+      user: 'studio_creator',
+      slideIndex: 1,
+      slideCount: 1,
+      pageUrl: 'https://www.instagram.com/stories/studio_creator/3399000009/',
+      thumbnail: 'https://scontent.cdninstagram.com/v/t51/photo_hi_1080.jpg',
+      variants: [{videoUrl: 'https://scontent.cdninstagram.com/v/t51/photo_hi_1080.jpg', quality: 1080, format: 'jpg', mediaKind: 'image'}]
+    }]
+  };
+  const photoPlayers = visibleSocialPlayers(photoDoc, 'https://www.instagram.com/stories/studio_creator/', view, observedPhoto);
+  assert.equal(photoPlayers.length, 1);
+  assert.equal(photoPlayers[0].element, stagePhotoImg);
+  assert.equal(photoPlayers[0].mediaKind, 'image');
+  assert.equal(photoPlayers[0].pageUrl, 'https://www.instagram.com/stories/studio_creator/3399000009/');
+  assert.equal(photoPlayers[0].direct, 'https://scontent.cdninstagram.com/v/t51/photo_hi_1080.jpg');
+  assert.deepEqual(photoPlayers[0].pillOffset, {top: 54, right: 12});
+
+  // 4. Non-Story Instagram feed page MUST NOT attach buttons to photos
+  assert.deepEqual(visibleSocialPlayers(photoDoc, 'https://www.instagram.com/', view, observedPhoto), []);
+});
+
+test('Security and end-to-end photo Story download pipeline enforce strict video/image isolation', async () => {
+  // socialMediaUrl remains strictly video-only
+  assert.equal(socialMediaUrl('https://scontent.cdninstagram.com/v/t51/story.jpg', 'instagram'), '');
+  assert.equal(socialMediaUrl('https://scontent.xx.fbcdn.net/v/t39/story.png', 'facebook'), '');
+  assert.equal(socialMediaUrl('https://scontent.cdninstagram.com/v/t51/story.webp', 'instagram'), '');
+
+  // socialImageUrl validates platform HTTPS CDNs and rejects unsafe/foreign URLs
+  assert.equal(socialImageUrl('https://scontent.cdninstagram.com/v/t51/story.jpg', 'instagram'), 'https://scontent.cdninstagram.com/v/t51/story.jpg');
+  assert.equal(socialImageUrl('https://scontent.xx.fbcdn.net/v/t39/story.webp', 'facebook'), 'https://scontent.xx.fbcdn.net/v/t39/story.webp');
+  assert.equal(socialImageUrl('https://p16-sign-va.tiktokcdn.com/tos/photo.jpeg', 'tiktok'), 'https://p16-sign-va.tiktokcdn.com/tos/photo.jpeg');
+  for (const bad of [
+    ['https://attacker.test/photo.jpg', 'instagram'],
+    ['http://scontent.cdninstagram.com/v/t51/story.jpg', 'instagram'],
+    ['https://user:pass@scontent.cdninstagram.com/v/t51/story.jpg', 'instagram'],
+    ['blob:https://www.instagram.com/1234', 'instagram'],
+    ['data:image/jpeg;base64,AAAA', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/t51/payload.svg', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/t51/login.html', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/t51/script.js', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/t51/clip.mp4', 'instagram'],
+    ['https://scontent.cdninstagram.com/v/t51/audio.m4a', 'instagram']
+  ]) {
+    assert.equal(socialImageUrl(bad[0], bad[1]), '', `socialImageUrl must reject ${bad[0]}`);
+  }
+
+  assert.equal(isStoryImageFormat('jpg'), true);
+  assert.equal(isStoryImageFormat('jpeg'), true);
+  assert.equal(isStoryImageFormat('webp'), true);
+  assert.equal(isStoryImageFormat('png'), true);
+  assert.equal(isStoryImageFormat('mp4'), false);
+  assert.equal(isStoryImageFormat('svg'), false);
+
+  // media-discovery.js strictly gates image formats to Story URLs only
+  const discovery = createMediaDiscovery();
+  discovery.report({
+    pageUrl: 'https://www.instagram.com/p/C8feedPost/',
+    videoInfos: [
+      {videoUrl: 'https://scontent.cdninstagram.com/v/t51/photo.jpg', format: 'jpg', quality: 1080, pageUrl: 'https://www.instagram.com/p/C8feedPost/'}
+    ]
+  }, {tab: {id: 10, url: 'https://www.instagram.com/p/C8feedPost/'}, url: 'https://www.instagram.com/p/C8feedPost/', frameId: 0});
+  assert.deepEqual(discovery.snapshot(10), [], 'media-discovery must reject image formats on non-Story Instagram posts');
+
+  discovery.report({
+    pageUrl: 'https://example.com/watch/1',
+    videoInfos: [
+      {videoUrl: 'https://scontent.cdninstagram.com/v/t51/photo.jpg', format: 'jpg', quality: 1080, pageUrl: 'https://example.com/watch/1'}
+    ]
+  }, {tab: {id: 11, url: 'https://example.com/watch/1'}, url: 'https://example.com/watch/1', frameId: 0});
+  assert.deepEqual(discovery.snapshot(11), [], 'media-discovery must reject image formats on non-social sites');
+
+  const storyUrl = 'https://www.instagram.com/stories/studio_creator/3399000009/';
+  discovery.report({
+    pageUrl: storyUrl,
+    videoInfos: [
+      {videoUrl: 'https://scontent.cdninstagram.com/v/t51/photo.jpeg', format: 'jpeg', quality: 1080, pageUrl: storyUrl},
+      {videoUrl: 'https://evil.test/photo.jpg', format: 'jpg', quality: 1080, pageUrl: storyUrl}
+    ]
+  }, {tab: {id: 12, url: storyUrl}, url: storyUrl, frameId: 0});
+  const storySnap = discovery.snapshot(12, storyUrl);
+  assert.equal(storySnap.length, 1);
+  assert.equal(storySnap[0].format, 'jpg');
+  assert.equal(storySnap[0].videoUrl, 'https://scontent.cdninstagram.com/v/t51/photo.jpeg');
+
+  // bestPlayerDownload picks highest-res photo when no MP4 exists
+  const picked = bestPlayerDownload([
+    {videoUrl: 'https://scontent.cdninstagram.com/v/t51/p720.jpg', format: 'jpg', quality: 720},
+    {videoUrl: 'https://scontent.cdninstagram.com/v/t51/p1080.webp', format: 'webp', quality: 1080}
+  ]);
+  assert.equal(picked.videoUrl, 'https://scontent.cdninstagram.com/v/t51/p1080.webp');
+
+  // popup normalizeFormat preserves jpg/webp/png and normalizes jpeg -> jpg
+  assert.equal(normalizeFormat('jpeg', 'https://scontent.cdninstagram.com/v/a.jpeg'), 'jpg');
+  assert.equal(normalizeFormat('webp', 'https://scontent.cdninstagram.com/v/a.webp'), 'webp');
+  assert.equal(normalizeFormat('png', 'https://scontent.cdninstagram.com/v/a.png'), 'png');
+
+  // message-router enqueue normalizes image formats and forces outputFormat: 'source'
+  const admitted = [];
+  const routes = buildQueueRoutes({
+    settingsStorage: {get: async () => ({outputFormat: 'mp4'})},
+    admit: async task => { admitted.push(task); return 'task-1'; }
+  });
+  await routes['download-queue-enqueue']({url: 'https://scontent.cdninstagram.com/v/t51/story.jpeg', format: 'jpeg', outputFormat: 'mp4'});
+  assert.equal(admitted[0].format, 'jpg');
+  assert.equal(admitted[0].outputFormat, 'source');
+
+  // file-saver maps jpg/webp/png to proper image MIME types and extensions
+  const prevChrome = globalThis.chrome;
+  const savedMimes = [];
+  const savedNames = [];
+  try {
+    globalThis.chrome = {
+      runtime: {
+        lastError: null,
+        sendMessage: async msg => {
+          savedMimes.push(msg.mimeType);
+          return {ok: true, blobUrl: 'blob:chrome-extension://test/img'};
+        }
+      },
+      downloads: {
+        onChanged: {addListener() {}, removeListener() {}},
+        download: (opts, cb) => { savedNames.push(opts.filename); cb(1); },
+        search: async () => [{id: 1, state: 'complete'}]
+      }
+    };
+    const saver = createFileSaver({
+      ensureOffscreen: async () => {},
+      formatFilename: (name, ext) => `${name}.${ext}`,
+      withSubdir: name => name,
+      notify: async () => {}
+    });
+    await saver.saveFile({opfsFileName: 'a.jpg', fileName: 'Story 1', format: 'jpeg', downloadSubdir: ''});
+    await saver.saveFile({opfsFileName: 'b.webp', fileName: 'Story 2', format: 'webp', downloadSubdir: ''});
+    await saver.saveFile({opfsFileName: 'c.png', fileName: 'Story 3', format: 'png', downloadSubdir: ''});
+    assert.deepEqual(savedMimes, ['image/jpeg', 'image/webp', 'image/png']);
+    assert.deepEqual(savedNames, ['Story 1.jpg', 'Story 2.webp', 'Story 3.png']);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
   }
 });

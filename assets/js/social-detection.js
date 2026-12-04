@@ -5,12 +5,14 @@ import {
   socialPost,
   socialVideoKey,
   socialMediaUrl,
+  socialImageUrl,
+  isStoryImageFormat,
   extractSocialMedia,
   extractSocialMediaFromHtml,
   fetchSocialMedia,
   expandSocialPlaylist
 } from './social-media.js';
-import {visibleSocialPlayers, sameSocialThumbnail} from './social-viewport.js';
+import {visibleSocialPlayers, sameSocialThumbnail, isStoryUrl} from './social-viewport.js';
 import {createPlayerDownloadButtons, fetchPlayerText} from './player-download-button.js';
 import {affectsPage} from './extension-mutations.js';
 
@@ -61,6 +63,7 @@ function withIndexUrl(post, index) {
 export function installSocialDetection(onUpdate = () => {}) {
   if (!socialDetector.matches(location.href)) return null;
   let observed = {posts: []};
+  let observedRevision = 0;
   let networkSnapshot = null;
   let snapshotFetch = null;
   let timer = null;
@@ -129,9 +132,37 @@ export function installSocialDetection(onUpdate = () => {}) {
     return out;
   }
 
+  function normalizeImageFormat(format, url) {
+    const f = String(format || '').toLowerCase().trim();
+    if (f === 'webp') return 'webp';
+    if (f === 'png') return 'png';
+    if (f === 'jpg' || f === 'jpeg') return 'jpg';
+    const u = String(url || '');
+    if (/\.webp(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=webp\b/i.test(u)) return 'webp';
+    if (/\.png(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=png\b/i.test(u)) return 'png';
+    return 'jpg';
+  }
+
   function directFallbackVariants(entry, platform) {
     if (Array.isArray(entry.directVariants) && entry.directVariants.length) return entry.directVariants;
     if (!entry.direct) return [];
+    if (entry.mediaKind === 'image') {
+      const valid = socialImageUrl(entry.direct, platform);
+      if (!valid) return [];
+      return [{
+        videoUrl: valid,
+        quality: 'Photo',
+        format: normalizeImageFormat('', valid),
+        kind: 'story',
+        mediaKind: 'image',
+        site: platform,
+        pageUrl: entry.pageUrl,
+        title: `${socialPlatformLabel(platform)} ${entry.postId} - ${entry.title || 'Story'}`,
+        thumbnail: entry.poster || valid,
+        thumbnails: [entry.poster || valid],
+        headers: defaultHeaders(platform)
+      }];
+    }
     const valid = socialMediaUrl(entry.direct, platform);
     if (!valid) return [];
     return [{
@@ -151,23 +182,47 @@ export function installSocialDetection(onUpdate = () => {}) {
     const platform = entry.site || socialPlatform(entry.pageUrl) || socialPlatform(location.href);
     if (!platform) return [];
 
+    const entryPost = socialPost(entry.pageUrl);
+    const isStoryEntry = Boolean(
+      entry.kind === 'story' ||
+      entry.mediaKind === 'image' ||
+      entryPost?.kind === 'story' ||
+      isStoryUrl(entry.pageUrl)
+    );
+    const obsList = observedVariants(entry);
+    const directList = (entry.mediaKind === 'image' && obsList.some(v => v.mediaKind === 'image' || isStoryImageFormat(v.format)))
+      ? []
+      : directFallbackVariants(entry, platform);
+
     const sources = [
-      ...observedVariants(entry),
-      ...directFallbackVariants(entry, platform),
+      ...obsList,
+      ...directList,
       ...(publicCache.get(entryKey(entry)) || []),
       ...networkVariants(entry, platform)
     ];
 
     const byUrl = new Map();
     for (const item of sources) {
-      const valid = socialMediaUrl(item?.videoUrl, platform);
-      if (!valid) continue;
-      const format = item.format === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(valid)
-        ? 'm3u8'
-        : item.format === 'webm' ? 'webm' : 'mp4';
+      const isImage = Boolean(item?.mediaKind === 'image' || isStoryImageFormat(item?.format));
+      let valid = '';
+      let format = '';
+      if (isImage) {
+        if (!isStoryEntry) continue;
+        valid = socialImageUrl(item?.videoUrl, platform);
+        if (!valid) continue;
+        format = normalizeImageFormat(item.format, valid);
+      } else {
+        valid = socialMediaUrl(item?.videoUrl, platform);
+        if (!valid) continue;
+        format = item.format === 'm3u8' || /\.m3u8(?:[?#]|$)/i.test(valid)
+          ? 'm3u8'
+          : item.format === 'webm' ? 'webm' : 'mp4';
+      }
       const existing = byUrl.get(valid);
-      const q = item.quality && item.quality !== 'Auto' ? item.quality : (existing?.quality || 'Auto');
-      const thumb = item.thumbnail || existing?.thumbnail || entry.poster || '';
+      const q = item.quality && item.quality !== 'Auto' && item.quality !== 'Photo'
+        ? item.quality
+        : (existing?.quality || item.quality || (isImage ? 'Photo' : 'Auto'));
+      const thumb = item.thumbnail || existing?.thumbnail || entry.poster || (isImage ? valid : '');
       const thumbs = item.thumbnails?.length
         ? item.thumbnails
         : existing?.thumbnails?.length
@@ -179,14 +234,18 @@ export function installSocialDetection(onUpdate = () => {}) {
         format,
         site: platform,
         pageUrl: item.pageUrl || entry.pageUrl,
-        title: item.title || existing?.title || `${socialPlatformLabel(platform)} ${entry.postId} - ${entry.title || 'Video'}`,
+        title: item.title || existing?.title || `${socialPlatformLabel(platform)} ${entry.postId} - ${entry.title || (isImage ? 'Story' : 'Video')}`,
         thumbnail: thumb,
         thumbnails: thumbs,
-        headers: item.headers || existing?.headers || defaultHeaders(platform)
+        headers: item.headers || existing?.headers || defaultHeaders(platform),
+        ...(isStoryEntry ? {kind: 'story', mediaKind: isImage ? 'image' : 'video'} : {})
       });
     }
 
     let merged = [...byUrl.values()];
+    if (merged.some(v => v.mediaKind !== 'image' && !isStoryImageFormat(v.format))) {
+      merged = merged.filter(v => v.mediaKind !== 'image' && !isStoryImageFormat(v.format));
+    }
     if (platform === 'reddit' && merged.some(v => !isRedditDashVideoOnly(v.videoUrl))) {
       merged = merged.filter(v => !isRedditDashVideoOnly(v.videoUrl));
     }
@@ -315,9 +374,19 @@ export function installSocialDetection(onUpdate = () => {}) {
       }
     }
 
-    const postIds = [...new Set(entries.map(entry => entry.postId).filter(Boolean))];
-    const keys = [...new Set(entries.map(entryKey).filter(Boolean))];
+    const pagePost = socialPost(location.href);
+    const postIds = [...new Set([
+      ...entries.flatMap(entry => [entry.postId, entry.bucketId, entry.user?.toLowerCase?.()]),
+      pagePost?.id,
+      pagePost?.bucketId,
+      pagePost?.user?.toLowerCase?.()
+    ].filter(Boolean))];
+    const keys = [...new Set([
+      ...entries.map(entryKey),
+      pagePost?.key
+    ].filter(Boolean))];
     const request = JSON.stringify([location.href, postIds, keys]);
+    const beforeObserved = observedRevision;
     if (force || request !== lastRequest) {
       lastRequest = request;
       document.dispatchEvent(new CustomEvent('mediaflow:social:request', {
@@ -325,11 +394,12 @@ export function installSocialDetection(onUpdate = () => {}) {
       }));
     }
 
-    buttons.sync(entries);
+    const activeEntries = observedRevision !== beforeObserved ? collectEntries() : entries;
+    buttons.sync(activeEntries);
     onUpdate();
 
     const work = [];
-    for (const entry of entries) {
+    for (const entry of activeEntries) {
       const cacheKey = entryKey(entry);
       if (variants(entry).length || (!force && publicCache.has(cacheKey))) continue;
       if (pending.has(cacheKey)) {
@@ -346,6 +416,7 @@ export function installSocialDetection(onUpdate = () => {}) {
     if (typeof event.detail !== 'string' || event.detail.length > 512 * 1024) return;
     try {
       observed = JSON.parse(event.detail);
+      observedRevision++;
       buttons.sync(collectEntries());
       onUpdate();
     } catch {}
@@ -381,7 +452,7 @@ export function installSocialDetection(onUpdate = () => {}) {
     childList: true,
     subtree: true,
     attributes: true,
-    attributeFilter: ['src', 'poster', 'href', 'style', 'class', 'hidden', 'packaged-media-json', 'data-sources']
+    attributeFilter: ['src', 'srcset', 'poster', 'href', 'style', 'class', 'hidden', 'aria-valuenow', 'aria-current', 'packaged-media-json', 'data-sources']
   });
 
   if (socialPost(location.href)) queryDetectionSnapshot(location.href);

@@ -16,9 +16,13 @@ function playlistVariants(text, baseUrl) {
 }
 const height = definition => mediaHeight(definition.quality);
 function normalizeResolvedFormat(rawFormat, resolvedUrl) {
-  if (/m3u8|mpegurl|^hls$/i.test(rawFormat || '') || /\.m3u8\/?(?:[?#]|$)/i.test(resolvedUrl)) return 'm3u8';
-  if (/webm/i.test(rawFormat || '') || /\.webm\/?(?:[?#]|$)/i.test(resolvedUrl)) return 'webm';
-  return rawFormat && /^(?:mp4|webm|m3u8)$/i.test(rawFormat) ? rawFormat.toLowerCase() : 'mp4';
+  const raw = String(rawFormat || '').toLowerCase().trim();
+  if (/m3u8|mpegurl|^hls$/i.test(raw) || /\.m3u8\/?(?:[?#]|$)/i.test(resolvedUrl)) return 'm3u8';
+  if (/webm/i.test(raw) || /\.webm\/?(?:[?#]|$)/i.test(resolvedUrl)) return 'webm';
+  if (raw === 'jpg' || raw === 'jpeg' || /^image\/jpe?g$/i.test(raw)) return 'jpg';
+  if (raw === 'webp' || /^image\/webp$/i.test(raw)) return 'webp';
+  if (raw === 'png' || /^image\/png$/i.test(raw)) return 'png';
+  return /^(?:mp4|webm|m3u8|jpg|webp|png)$/.test(raw) ? raw : 'mp4';
 }
 function collectMetadataItems(node, parentFormat, parentQuality = 0, depth = 0, visited = new Set()) {
   if (!node || typeof node !== 'object' || depth > 8 || visited.has(node)) return [];
@@ -114,7 +118,7 @@ export async function resolveMedia(html,pageUrl,preference,fetchText,{format:req
 }
 
 export function safeFilePart(value) {
-  let part = decode(value).replace(/\.(mp4|webm|m3u8|ts)$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,' ').replace(/\s+/g,' ').trim().replace(/[. ]+$/,'').slice(0,120);
+  let part = decode(value).replace(/\.(mp4|webm|m3u8|ts|jpe?g|webp|png)$/i,'').replace(/[<>:"/\\|?*\x00-\x1f]/g,' ').replace(/\s+/g,' ').trim().replace(/[. ]+$/,'').slice(0,120);
   if (/^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(part)) part = '_'+part;
   return part || 'video';
 }

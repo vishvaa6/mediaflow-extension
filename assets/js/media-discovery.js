@@ -1,9 +1,13 @@
 import {mediaHeaders} from './media-headers.js';
 import {isXPage, xPost, xMediaUrl} from './x-media.js';
 import {isMissavPage, missavVideoPage, missavMediaUrl} from './missav-media.js';
-import {isSocialPage, socialPost, socialMediaUrl, socialPlatform} from './social-media.js';
+import {isSocialPage, socialPost, socialMediaUrl, socialImageUrl, isStoryImageFormat, socialPlatform} from './social-media.js';
 
-const VALID_FORMATS = new Set(['mp4', 'webm', 'm3u8']);
+const VALID_FORMATS = new Set(['mp4', 'webm', 'm3u8', 'jpg', 'jpeg', 'png', 'webp']);
+const normalizeDiscoveredFormat = fmt => {
+  const f = String(fmt || '').toLowerCase().trim();
+  return f === 'jpeg' ? 'jpg' : f;
+};
 const MAX_TABS = 32;
 const MAX_FRAMES = 16;
 const MAX_STREAMS = 64;
@@ -68,12 +72,29 @@ export function createMediaDiscovery() {
   }
 
   function applySiteScope(item, pageUrl) {
-    if (!pageUrl) return item;
+    if (!pageUrl) return isStoryImageFormat(item.format) ? null : item;
+    const fmt = normalizeDiscoveredFormat(item.format);
+    if (isStoryImageFormat(fmt)) {
+      if (!isSocialPage(pageUrl)) return null;
+      const platform = socialPlatform(pageUrl);
+      const sourcePost = socialPost(item.pageUrl || pageUrl);
+      if (!sourcePost || sourcePost.site !== platform || sourcePost.kind !== 'story' || !socialImageUrl(item.videoUrl, platform)) {
+        return null;
+      }
+      return {
+        ...item,
+        format: fmt,
+        pageUrl: sourcePost.pageUrl,
+        title: String(item.title || '').slice(0, 300),
+        site: platform
+      };
+    }
     if (isXPage(pageUrl)) {
       const sourcePost = xPost(item.pageUrl || pageUrl);
       if (!sourcePost || !xMediaUrl(item.videoUrl)) return null;
       return {
         ...item,
+        format: fmt,
         pageUrl: sourcePost.pageUrl,
         title: String(item.title || '').slice(0, 300),
         site: 'x'
@@ -84,6 +105,7 @@ export function createMediaDiscovery() {
       if (!missavSource || !missavMediaUrl(item.videoUrl)) return null;
       return {
         ...item,
+        format: fmt,
         pageUrl: missavSource,
         title: String(item.title || '').slice(0, 300),
         site: 'missav'
@@ -95,12 +117,13 @@ export function createMediaDiscovery() {
       if (!sourcePost || sourcePost.site !== platform || !socialMediaUrl(item.videoUrl, platform)) return null;
       return {
         ...item,
+        format: fmt,
         pageUrl: sourcePost.pageUrl,
         title: String(item.title || '').slice(0, 300),
         site: platform
       };
     }
-    return item;
+    return {...item, format: fmt};
   }
 
   function ensureTabEntry(tabId, pageUrl = '') {
@@ -144,20 +167,29 @@ export function createMediaDiscovery() {
       for (const video of (message.videoInfos || []).slice(0, MAX_STREAMS)) {
         try {
           const url = new URL(video.videoUrl);
-          if (!/^https?:$/.test(url.protocol) || url.username || url.password || !VALID_FORMATS.has(video.format)) continue;
+          const rawFormat = String(video.format || '').toLowerCase().trim();
+          if (!/^https?:$/.test(url.protocol) || url.username || url.password || !VALID_FORMATS.has(rawFormat)) continue;
+          const format = normalizeDiscoveredFormat(rawFormat);
+          const isImage = isStoryImageFormat(format);
           const sourcePost = xPost(video.pageUrl);
-          if (isXPage(pageUrl) && (!sourcePost || !xMediaUrl(url.href))) continue;
           const missavSource = missavVideoPage(video.pageUrl);
-          if (isMissavPage(pageUrl) && (!missavSource || !missavMediaUrl(url.href))) continue;
           const socialSite = socialPlatform(pageUrl);
-          const socialSource = socialPost(video.pageUrl);
-          if (isSocialPage(pageUrl) && (!socialSource || socialSource.site !== socialSite || !socialMediaUrl(url.href, socialSite))) continue;
+          const socialSource = socialPost(video.pageUrl || (isImage ? pageUrl : ''));
+          if (isImage) {
+            if (!isSocialPage(pageUrl) || !socialSource || socialSource.site !== socialSite || socialSource.kind !== 'story' || !socialImageUrl(url.href, socialSite)) {
+              continue;
+            }
+          } else {
+            if (isXPage(pageUrl) && (!sourcePost || !xMediaUrl(url.href))) continue;
+            if (isMissavPage(pageUrl) && (!missavSource || !missavMediaUrl(url.href))) continue;
+            if (isSocialPage(pageUrl) && (!socialSource || socialSource.site !== socialSite || !socialMediaUrl(url.href, socialSite))) continue;
+          }
           const scopedPageUrl = sourcePost?.pageUrl || missavSource || socialSource?.pageUrl;
           const scopedSite = sourcePost ? 'x' : missavSource ? 'missav' : socialSource?.site;
           videos.push({
             videoUrl: url.href,
             quality: video.quality,
-            format: video.format,
+            format,
             headers: mediaHeaders(video.headers, frameUrl),
             ...(scopedPageUrl ? {
               pageUrl: scopedPageUrl,
@@ -178,7 +210,9 @@ export function createMediaDiscovery() {
     reportNetworkStream({tabId, frameId = 0, pageUrl = '', frameUrl = '', stream} = {}) {
       if (!Number.isInteger(tabId) || tabId < 0 || !stream?.videoUrl) return false;
       const normalizedUrl = httpUrl(stream.videoUrl);
-      if (!normalizedUrl || !VALID_FORMATS.has(stream.format)) return false;
+      const rawFormat = String(stream.format || '').toLowerCase().trim();
+      if (!normalizedUrl || !VALID_FORMATS.has(rawFormat)) return false;
+      const format = normalizeDiscoveredFormat(rawFormat);
 
       if (pageUrl && !httpUrl(pageUrl)) return false;
       const cleanPageUrl = httpUrl(pageUrl);
@@ -189,11 +223,12 @@ export function createMediaDiscovery() {
           ? existingEntry.pageUrl
           : ''
       );
+      if (isStoryImageFormat(format) && !effectivePageUrl) return false;
 
       let scoped = {
         videoUrl: normalizedUrl,
         quality: stream.quality || 'Auto',
-        format: stream.format,
+        format,
         headers: mediaHeaders(stream.headers, cleanFrameUrl || effectivePageUrl || stream.headers?.Referer),
         ...(stream.pageUrl ? {pageUrl: stream.pageUrl} : {}),
         ...(stream.title ? {title: String(stream.title).slice(0, 300)} : {}),

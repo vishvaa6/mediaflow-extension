@@ -4,19 +4,31 @@ import {videoKey} from './video-details.js';
 import {notifyIfContextInvalid} from './extension-context.js';
 
 const height=video=>Number(String(video.quality || '').match(/\d+/)?.[0]) || 0;
-const validVariants=videos=>videos.filter(video=>video?.videoUrl && ['mp4','webm','m3u8'].includes(video.format));
+const IMAGE_FORMATS=new Set(['jpg','jpeg','webp','png']);
+const VALID_PLAYER_FORMATS=new Set(['mp4','webm','m3u8','jpg','jpeg','webp','png']);
+const isImageFormat=format=>IMAGE_FORMATS.has(String(format || '').toLowerCase().trim());
+const normalizeFormat=format=>{const f=String(format || '').toLowerCase().trim();return f==='jpeg'?'jpg':f;};
+const validVariants=videos=>videos.filter(video=>video?.videoUrl && VALID_PLAYER_FORMATS.has(String(video.format || '').toLowerCase().trim()));
 
-// Prefer the highest native MP4 for a one-click download.
+// Prefer the highest native MP4 for a one-click download; for photo Stories pick highest-res image.
 export function bestPlayerDownload(videos) {
   const candidates=validVariants(videos);
-  const mp4=candidates.filter(video=>video.format==='mp4');
+  const mp4=candidates.filter(video=>normalizeFormat(video.format)==='mp4');
   return (mp4.length?mp4:candidates).sort((a,b)=>height(b)-height(a))[0];
 }
 const fileName=value=>String(value || 'Video').replace(/[<>:"/\\|?*\x00-\x1f]/g,' ').replace(/\s+/g,' ').trim().replace(/[. ]+$/,'').slice(0,120) || 'Video';
 const samePlayer=(a,b)=>!!a && !!b && a.pageUrl===b.pageUrl && a.poster===b.poster && a.sourceKey===b.sourceKey;
-const qualityKey=video=>`${video.format}:${height(video)}`;
-const resolutionLabel=video=>height(video) ? `${height(video)}p` : 'Auto';
-const formatLabel=video=>video.format==='m3u8' ? 'HLS' : video.format==='webm' ? 'WebM' : 'MP4';
+const qualityKey=video=>`${normalizeFormat(video.format)}:${height(video)}`;
+const resolutionLabel=video=>height(video) ? `${height(video)}p` : (isImageFormat(video.format) ? 'Photo' : 'Auto');
+const formatLabel=video=>{
+  const f=normalizeFormat(video.format);
+  if(f==='m3u8')return 'HLS';
+  if(f==='webm')return 'WebM';
+  if(f==='jpg')return 'JPG';
+  if(f==='webp')return 'WEBP';
+  if(f==='png')return 'PNG';
+  return 'MP4';
+};
 const qualityLabel=video=>`${resolutionLabel(video)} ${formatLabel(video)}`;
 const selectedVideo=(record,videos)=>videos.find(video=>video.videoUrl===record.selectedUrl) || videos.find(video=>qualityKey(video)===record.selectedQuality) || bestPlayerDownload(videos);
 
@@ -180,7 +192,7 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
     const present=new Set();
     for(const entry of entries){
       const player=entry.element;
-      const mediaElement=player.matches('video,iframe');
+      const mediaElement=player.matches('video,iframe,img');
       const host=entry.overlayHost || (mediaElement?(player.closest('a,button') || player).parentElement:player);
       if(!host)continue;
       const fixed=host.matches('body,html');
@@ -365,8 +377,10 @@ export function createPlayerDownloadButtons({variants,loadEntry,visiblePlayers,p
       const still=visiblePlayers().find(entry=>entry.element===start.element);
       if(!samePlayer(still,start))throw Error('The video changed. Choose it again.');
       if(isQueued(id,allSources) || recent.has(id))throw Error('This video is already in the download queue.');
-      const response=await chrome.runtime.sendMessage({type:'download-queue-enqueue',url:video.videoUrl,format:video.format,quality:String(video.quality || 'Auto'),
-        outputFormat:settings.outputFormat==='source'?'source':'mp4',pageUrl:video.pageUrl,title:video.title,fileName:fileName(video.title),thumbnail:video.thumbnail || '',thumbnails:video.thumbnails || [],headers:video.headers});
+      const fmt=normalizeFormat(video.format);
+      const outputFormat=isImageFormat(fmt)?'source':(settings.outputFormat==='source'?'source':'mp4');
+      const response=await chrome.runtime.sendMessage({type:'download-queue-enqueue',url:video.videoUrl,format:fmt,quality:String(video.quality || (isImageFormat(fmt)?'Photo':'Auto')),
+        outputFormat,pageUrl:video.pageUrl,title:video.title,fileName:fileName(video.title),thumbnail:video.thumbnail || '',thumbnails:video.thumbnails || [],headers:video.headers});
       if(!response?.success)throw Error(response?.error || 'Unable to add video to the queue.');
       recent.add(id);if(controls.get(start.element)===record && samePlayer(record.entry,start))setMessage(record,'Added to download queue.');
       setTimeout(()=>{recent.delete(id);sync(latest);},2500);

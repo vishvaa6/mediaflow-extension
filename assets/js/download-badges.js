@@ -30,7 +30,7 @@ export async function installDownloadBadges(){
       if(owner)targets.set(owner,{pageUrl:player.pageUrl,key:videoKey(player.pageUrl)});
     }
     for(const player of isSocialPage(location.href)?visibleSocialPlayers():[]){
-      const owner=player.overlayHost || (player.element.matches('video')?player.element.parentElement:player.element);
+      const owner=player.overlayHost || (player.element.matches('video,img')?player.element.parentElement:player.element);
       if(owner)targets.set(owner,{pageUrl:player.pageUrl,key:videoKey(player.pageUrl)});
     }
     const cards=new Map();

@@ -3,10 +3,29 @@ import {
   socialPlatformLabel,
   socialPost,
   socialMediaUrl,
+  socialImageUrl,
+  isStoryImageFormat,
   socialThumbnailUrl,
   extractSocialMedia
 } from './social-media.js';
 import {visibleArea} from './viewport.js';
+
+const STORY_SITES = new Set(['instagram', 'facebook', 'tiktok']);
+
+export function isStoryUrl(url) {
+  return typeof url === 'string' && /\/(?:stories|story)\//i.test(url);
+}
+
+function storyImageFormat(url, hint = '') {
+  const fmt = String(hint || '').toLowerCase().trim();
+  if (fmt === 'webp') return 'webp';
+  if (fmt === 'png') return 'png';
+  if (fmt === 'jpg' || fmt === 'jpeg') return 'jpg';
+  const u = String(url || '');
+  if (/\.webp(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=webp\b/i.test(u) || /~tplv-[^/?#]*\.webp/i.test(u)) return 'webp';
+  if (/\.png(?:[?#]|$)/i.test(u) || /[?&](?:format|fm|f)=png\b/i.test(u) || /~tplv-[^/?#]*\.png/i.test(u)) return 'png';
+  return 'jpg';
+}
 
 const OWNER_SELECTOR = [
   'article',
@@ -246,6 +265,9 @@ function chooseOverlayHost(video, shadowHost, owner, doc) {
   }
   let host = base.parentElement;
   if (!host) return null;
+  if (String(host.tagName || '').toUpperCase() === 'PICTURE' && host.parentElement && !isDocRoot(host.parentElement)) {
+    host = host.parentElement;
+  }
 
   let videoRect = null;
   try { videoRect = video.getBoundingClientRect?.(); } catch {}
@@ -272,16 +294,45 @@ function chooseOverlayHost(video, shadowHost, owner, doc) {
   return host;
 }
 
-function extractPoster(video, shadowHost, overlayHost, site, pageUrl) {
+function resolveImgRawUrl(img) {
+  return [img?.currentSrc, img?.getAttribute?.('src'), img?.getAttribute?.('data-src')]
+    .find(v => typeof v === 'string' && v.trim()) || '';
+}
+
+function extractPoster(video, shadowHost, overlayHost, site, pageUrl, isStoryContext = false) {
   const candidates = [
     video.getAttribute?.('poster'),
     shadowHost?.getAttribute?.('poster')
   ];
-  const container = shadowHost || overlayHost || video.parentElement;
-  if (container) {
-    for (const img of safeQueryAll(container, 'img').slice(0, 4)) {
-      candidates.push(img.getAttribute?.('src'), img.getAttribute?.('data-src'));
+  const primaryContainer = shadowHost || overlayHost || video.parentElement;
+  const containers = [primaryContainer];
+  if (isStoryContext && primaryContainer?.parentElement) {
+    const pTag = String(primaryContainer.parentElement.tagName || '').toUpperCase();
+    if (pTag !== 'BODY' && pTag !== 'HTML') containers.push(primaryContainer.parentElement);
+  }
+  const stageImgs = [];
+  const fallbackImgs = [];
+  const seenImgs = new Set();
+  for (const container of containers) {
+    if (!container) continue;
+    for (const img of safeQueryAll(container, 'img').slice(0, 12)) {
+      if (!img || seenImgs.has(img)) continue;
+      seenImgs.add(img);
+      let rect = null;
+      try { rect = img.getBoundingClientRect?.(); } catch {}
+      const prominent = Boolean(rect && rect.width >= 160 && rect.height >= 160);
+      if (prominent) stageImgs.push({img, area: rect.width * rect.height});
+      else if (!isStoryContext) fallbackImgs.push(img);
     }
+  }
+  stageImgs.sort((a, b) => b.area - a.area);
+  for (const {img} of stageImgs) {
+    const raw = resolveImgRawUrl(img);
+    if (raw) candidates.push(raw);
+  }
+  for (const img of fallbackImgs.slice(0, 4)) {
+    const raw = resolveImgRawUrl(img);
+    if (raw) candidates.push(raw);
   }
   for (const raw of candidates) {
     if (typeof raw !== 'string' || !raw.trim()) continue;
@@ -292,6 +343,316 @@ function extractPoster(video, shadowHost, overlayHost, site, pageUrl) {
     } catch {}
   }
   return '';
+}
+
+function progressPercentFromBar(bar) {
+  const rawNow = bar.getAttribute?.('aria-valuenow');
+  if (rawNow != null && rawNow !== '') {
+    const val = Number(rawNow);
+    const max = Number(bar.getAttribute?.('aria-valuemax')) || 100;
+    if (Number.isFinite(val) && max > 0) return Math.max(0, Math.min(100, (val / max) * 100));
+  }
+  const nodes = [bar, ...(bar.children ? [...bar.children] : (bar._children || [])).slice(0, 2)];
+  for (const node of nodes) {
+    const styleAttr = String(node?.getAttribute?.('style') || '');
+    const widthMatch = styleAttr.match(/\bwidth\s*:\s*(\d+(?:\.\d+)?)%/i);
+    if (widthMatch) return Math.max(0, Math.min(100, Number(widthMatch[1])));
+    const scaleMatch = styleAttr.match(/scaleX\(\s*(\d+(?:\.\d+)?)\s*\)/i);
+    if (scaleMatch) return Math.max(0, Math.min(100, Number(scaleMatch[1]) * 100));
+  }
+  return null;
+}
+
+function detectStorySlideIndex(container, doc) {
+  const roots = [container, doc].filter(Boolean);
+  for (const root of roots) {
+    const explicit = safeQueryAll(root, '[data-story-slide-index],[data-slide-index]')[0];
+    if (explicit) {
+      const num = Number(explicit.getAttribute?.('data-story-slide-index') || explicit.getAttribute?.('data-slide-index'));
+      if (Number.isSafeInteger(num) && num >= 1 && num <= 64) return num;
+    }
+    const bars = safeQueryAll(root, '[role="progressbar"]');
+    if (bars.length >= 2) {
+      for (let i = 0; i < bars.length; i++) {
+        const bar = bars[i];
+        if (
+          bar.getAttribute?.('aria-current') === 'true' ||
+          bar.getAttribute?.('data-active') === 'true' ||
+          bar.getAttribute?.('data-state') === 'active'
+        ) {
+          return i + 1;
+        }
+      }
+      const percents = bars.map(progressPercentFromBar);
+      for (let i = 0; i < percents.length; i++) {
+        if (percents[i] != null && percents[i] > 0 && percents[i] < 99.5) return i + 1;
+      }
+      let lastFull = -1;
+      let hasZeroAfter = false;
+      for (let i = 0; i < percents.length; i++) {
+        if (percents[i] != null && percents[i] >= 99.5) lastFull = i;
+        else if (percents[i] != null && percents[i] === 0 && lastFull >= 0) {
+          hasZeroAfter = true;
+          break;
+        }
+      }
+      if (lastFull >= 0 && hasZeroAfter) return Math.min(bars.length, lastFull + 2);
+      if (lastFull === bars.length - 1 && percents.every(p => p != null && p >= 99.5)) return bars.length;
+    }
+  }
+  return 0;
+}
+
+function isObservedImageRecord(obs) {
+  if (!obs) return false;
+  if (obs.mediaKind === 'image') return true;
+  if (obs.mediaKind === 'video') return false;
+  return Array.isArray(obs.variants) && obs.variants.length > 0 && obs.variants.every(v => isStoryImageFormat(v?.format));
+}
+
+function matchObservedStoryRecord({post, current, poster, observedPosts, site, slideIndex = 0, preferImage = false}) {
+  const storyObs = observedPosts.filter(obs =>
+    obs && (!obs.site || obs.site === site) && (obs.kind === 'story' || isStoryUrl(obs.pageUrl))
+  );
+  if (!storyObs.length) return null;
+
+  // 1. Exact story ID match
+  const targetId =
+    (post && !post.isBucket && post.kind === 'story' ? post.id : '') ||
+    (current && !current.isBucket && current.kind === 'story' ? current.id : '');
+  if (targetId) {
+    const exact = storyObs.find(obs =>
+      String(obs.id || '') === String(targetId) ||
+      String(obs.code || '') === String(targetId) ||
+      (obs.pageUrl && socialPost(obs.pageUrl)?.id === targetId)
+    );
+    if (exact) return exact;
+  }
+
+  // 2. Poster / thumbnail / image URL match
+  if (poster) {
+    const byThumb = storyObs.find(obs =>
+      (obs.thumbnail && sameSocialThumbnail(poster, obs.thumbnail)) ||
+      (Array.isArray(obs.variants) && obs.variants.some(v => v?.videoUrl && sameSocialThumbnail(poster, v.videoUrl)))
+    );
+    if (byThumb) return byThumb;
+  }
+
+  // 3. Active bucket (bucketId / user) + active progress-bar slide index (fallback slide 1)
+  const bucketId = post?.bucketId || current?.bucketId || '';
+  const user = String(post?.user || current?.user || '').toLowerCase();
+  const bucketMatches = storyObs.filter(obs => {
+    if (bucketId) {
+      if (obs.bucketId && String(obs.bucketId).toLowerCase() === String(bucketId).toLowerCase()) return true;
+      if (obs.pageUrl && obs.pageUrl.includes(`/${bucketId}/`)) return true;
+    }
+    if (user) {
+      if (obs.user && String(obs.user).toLowerCase() === user) return true;
+      const obsPost = obs.pageUrl ? socialPost(obs.pageUrl) : null;
+      if (obsPost?.user && obsPost.user.toLowerCase() === user) return true;
+    }
+    return false;
+  });
+  if (!bucketMatches.length) return null;
+
+  bucketMatches.sort((a, b) => (Number(a.slideIndex) || 9999) - (Number(b.slideIndex) || 9999));
+  if (slideIndex > 0) {
+    const bySlide = bucketMatches.find(r => Number(r.slideIndex) === slideIndex) || bucketMatches[slideIndex - 1];
+    if (bySlide) return bySlide;
+  }
+
+  const preferredKind = bucketMatches.filter(r => preferImage ? isObservedImageRecord(r) : !isObservedImageRecord(r));
+  const pool = preferredKind.length ? preferredKind : bucketMatches;
+  return pool.find(r => Number(r.slideIndex) === 1) || pool[0];
+}
+
+const EXCLUDED_STORY_IMG_HINT_RE = /\b(?:avatar|profile[-_\s]?pic(?:ture)?|profile[-_\s]?photo|profile[-_\s]?ring|user[-_\s]?avatar|story[-_\s]?tray|stories[-_\s]?tray|tray[-_\s]?item|icon|logo|emoji|sticker)\b/i;
+
+function isExcludedStoryImage(img, rect, view, current, site, pageUrl) {
+  if (!rect || rect.width < 200 || rect.height < 260) return true;
+  let cur = img;
+  for (let depth = 0; cur && depth < 5; depth++, cur = cur.parentElement) {
+    const tag = String(cur.tagName || '').toUpperCase();
+    if (tag === 'NAV') return true;
+    const ariaHidden = cur.getAttribute?.('aria-hidden');
+    if (ariaHidden === 'true') return true;
+    const role = String(cur.getAttribute?.('role') || '').toLowerCase();
+    if (role === 'navigation' || role === 'tablist') return true;
+    const hints = [
+      cur.getAttribute?.('alt'),
+      cur.getAttribute?.('class'),
+      cur.getAttribute?.('id'),
+      cur.getAttribute?.('aria-label'),
+      cur.getAttribute?.('data-testid')
+    ].filter(Boolean).join(' ');
+    if (hints && EXCLUDED_STORY_IMG_HINT_RE.test(hints)) return true;
+    if (cur.classList?.contains?.('story-tray') || cur.classList?.contains?.('avatar')) return true;
+  }
+  try {
+    const style = view?.getComputedStyle?.(img);
+    const radius = String(style?.borderRadius || '').trim();
+    if (radius === '50%' || radius === '9999px') return true;
+    const px = radius.match(/^(\d+(?:\.\d+)?)px$/);
+    if (px && Number(px[1]) >= Math.min(rect.width, rect.height) / 2 - 2) return true;
+  } catch {}
+  const link = safeClosest(img, 'a[href]');
+  if (link) {
+    const href = link.getAttribute?.('href');
+    if (href) {
+      try {
+        const linked = socialPost(new URL(href, pageUrl).href);
+        if (linked && linked.site === site && linked.kind === 'story' && current) {
+          const differentSlide = !current.isBucket && !linked.isBucket && linked.key !== current.key;
+          const differentBucket = Boolean(
+            linked.bucketId && current.bucketId && linked.bucketId !== current.bucketId
+          ) || Boolean(
+            linked.user && current.user && linked.user.toLowerCase() !== current.user.toLowerCase()
+          );
+          if (differentSlide || differentBucket) return true;
+        }
+      } catch {}
+    }
+  }
+  return false;
+}
+
+function collectPhotoStoryVariants(matchedObs, img, imgSrc, post, title, site) {
+  const origin = PLATFORM_ORIGINS[site] || '';
+  const headers = origin ? {Origin: origin, Referer: origin + '/'} : {};
+  const byUrl = new Map();
+  const resolvedTitle = matchedObs?.title || title || `${socialPlatformLabel(site)} ${post.code || post.id} - Story`;
+  const addPhoto = ({url, quality, format, thumbnail}) => {
+    const valid = socialImageUrl(url, site);
+    if (!valid) return;
+    const fmt = storyImageFormat(valid, format);
+    const old = byUrl.get(valid);
+    const qNum = v => Number(String(v || '').match(/\d+/)?.[0]) || 0;
+    if (old && qNum(old.quality) >= qNum(quality)) return;
+    byUrl.set(valid, {
+      videoUrl: valid,
+      quality: quality || 'Photo',
+      format: fmt,
+      kind: 'story',
+      mediaKind: 'image',
+      site,
+      pageUrl: post.pageUrl,
+      title: resolvedTitle,
+      thumbnail: thumbnail || valid,
+      thumbnails: [thumbnail || valid],
+      headers
+    });
+  };
+
+  if (matchedObs && Array.isArray(matchedObs.variants)) {
+    for (const v of matchedObs.variants) {
+      if (!v?.videoUrl) continue;
+      if (v.mediaKind === 'image' || isStoryImageFormat(v.format)) {
+        addPhoto({
+          url: v.videoUrl,
+          quality: v.quality || 'Photo',
+          format: v.format,
+          thumbnail: matchedObs.thumbnail || v.videoUrl
+        });
+      }
+    }
+  }
+
+  if (!byUrl.size && imgSrc) {
+    const nw = Number(img?.naturalWidth) || 0;
+    const nh = Number(img?.naturalHeight) || 0;
+    const quality = nw > 0 && nh > 0 ? Math.min(nw, nh) : 'Photo';
+    addPhoto({url: imgSrc, quality, format: storyImageFormat(imgSrc), thumbnail: imgSrc});
+  }
+
+  const qNum = v => Number(String(v.quality || '').match(/\d+/)?.[0]) || 0;
+  return [...byUrl.values()].sort((a, b) => qNum(b) - qNum(a));
+}
+
+function detectPhotoStoryPlayer(doc, site, pageUrl, view, current, observedPosts) {
+  if (!STORY_SITES.has(site) || !isStoryUrl(pageUrl)) return null;
+  const viewWidth = Number(view?.innerWidth) || 1280;
+  const centerX = viewWidth / 2;
+  const storyObs = observedPosts.filter(obs =>
+    obs && (!obs.site || obs.site === site) && (obs.kind === 'story' || isStoryUrl(obs.pageUrl))
+  );
+  const candidates = [];
+
+  for (const img of safeQueryAll(doc, 'img')) {
+    let rect = null;
+    try { rect = img.getBoundingClientRect?.(); } catch {}
+    if (isExcludedStoryImage(img, rect, view, current, site, pageUrl)) continue;
+    const area = visibleArea(img, view);
+    if (!area) continue;
+    const rawSrc = resolveImgRawUrl(img);
+    let imgSrc = '';
+    if (rawSrc) {
+      try {
+        imgSrc = socialImageUrl(new URL(rawSrc, pageUrl).href, site);
+      } catch {}
+    }
+    const matchedThumb = Boolean(
+      imgSrc && storyObs.some(obs =>
+        (obs.thumbnail && sameSocialThumbnail(imgSrc, obs.thumbnail)) ||
+        (Array.isArray(obs.variants) && obs.variants.some(v => v?.videoUrl && sameSocialThumbnail(imgSrc, v.videoUrl)))
+      )
+    );
+    const imgCenterX = rect.left + rect.width / 2;
+    const centerPenalty = Math.abs(imgCenterX - centerX);
+    const score = (matchedThumb ? 1e9 : 0) + area - centerPenalty * 20;
+    candidates.push({img, rect, area, imgSrc, score});
+  }
+
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => b.score - a.score);
+
+  for (const cand of candidates) {
+    const owner = safeClosest(cand.img, OWNER_SELECTOR);
+    const overlayHost = chooseOverlayHost(cand.img, null, owner, doc);
+    if (!overlayHost) continue;
+    const ownerPost = postFromOwner(owner, site, pageUrl);
+    const slideIndex = detectStorySlideIndex(owner || overlayHost, doc);
+    const matchedObs = matchObservedStoryRecord({
+      post: ownerPost,
+      current,
+      poster: cand.imgSrc,
+      observedPosts,
+      site,
+      slideIndex,
+      preferImage: true
+    });
+    let resolvedPost = null;
+    if (matchedObs?.pageUrl) {
+      const parsed = socialPost(matchedObs.pageUrl);
+      if (parsed && parsed.site === site) resolvedPost = parsed;
+    }
+    if (!resolvedPost) resolvedPost = ownerPost || current;
+    if (!resolvedPost) continue;
+
+    const title = matchedObs?.title || extractTitle(owner, cand.img, null, site, doc);
+    const directVariants = collectPhotoStoryVariants(matchedObs, cand.img, cand.imgSrc, resolvedPost, title, site);
+    if (!directVariants.length) continue;
+
+    return {
+      site,
+      element: cand.img,
+      overlayHost,
+      pillOffset: {top: 54, right: 12},
+      pageUrl: resolvedPost.pageUrl,
+      postId: resolvedPost.id,
+      bucketId: resolvedPost.bucketId || matchedObs?.bucketId || current?.bucketId || '',
+      user: resolvedPost.user || matchedObs?.user || current?.user || '',
+      index: 1,
+      kind: 'story',
+      mediaKind: 'image',
+      poster: cand.imgSrc || matchedObs?.thumbnail || directVariants[0].videoUrl,
+      direct: directVariants[0].videoUrl,
+      directVariants,
+      title: directVariants[0].title || title,
+      playing: false,
+      area: cand.area
+    };
+  }
+  return null;
 }
 
 function extractTitle(owner, video, shadowHost, site, doc) {
@@ -547,17 +908,37 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
   const videoEntries = collectVideoNodes(doc, site);
   const candidates = [];
 
+  const pageIsStory = STORY_SITES.has(site) && isStoryUrl(pageUrl);
   for (const {video, shadowHost} of videoEntries) {
     const area = playerVisibleArea(video, shadowHost, view);
     if (!area) continue;
     const anchor = shadowHost || video;
     const owner = safeClosest(anchor, OWNER_SELECTOR);
     const overlayHost = chooseOverlayHost(video, shadowHost, owner, doc);
-    const poster = extractPoster(video, shadowHost, overlayHost, site, pageUrl);
+    let post = postFromOwner(owner, site, pageUrl);
+    const isStoryContext = Boolean(pageIsStory || post?.kind === 'story');
+    const poster = extractPoster(video, shadowHost, overlayHost, site, pageUrl, isStoryContext);
     const title = extractTitle(owner, video, shadowHost, site, doc);
     const playing = Boolean(!video.paused && !video.ended);
+    const slideIndex = isStoryContext ? detectStorySlideIndex(owner || overlayHost, doc) : 0;
+    let matchedStoryObs = null;
 
-    let post = postFromOwner(owner, site, pageUrl);
+    if (isStoryContext && observedPosts.length) {
+      matchedStoryObs = matchObservedStoryRecord({
+        post,
+        current,
+        poster,
+        observedPosts,
+        site,
+        slideIndex,
+        preferImage: false
+      });
+      if (matchedStoryObs?.pageUrl) {
+        const parsed = socialPost(matchedStoryObs.pageUrl);
+        if (parsed && parsed.site === site) post = parsed;
+      }
+    }
+
     if (!post && poster && observedPosts.length) {
       const matchedObs = observedPosts.find(obs => obs.thumbnail && sameSocialThumbnail(poster, obs.thumbnail) && obs.pageUrl);
       if (matchedObs) {
@@ -572,10 +953,11 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
       owner,
       overlayHost,
       poster,
-      title,
+      title: matchedStoryObs?.title || title,
       playing,
       area,
-      post
+      post,
+      matchedStoryObs
     });
   }
 
@@ -587,6 +969,26 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
       .sort((a, b) => Number(b.playing) - Number(a.playing) || b.area - a.area);
     if (unmatched.length) {
       unmatched[0].post = current;
+      if (current.kind === 'story' && observedPosts.length) {
+        const slideIndex = detectStorySlideIndex(unmatched[0].owner || unmatched[0].overlayHost, doc);
+        const matched = matchObservedStoryRecord({
+          post: current,
+          current,
+          poster: unmatched[0].poster,
+          observedPosts,
+          site,
+          slideIndex,
+          preferImage: false
+        });
+        if (matched?.pageUrl) {
+          const parsed = socialPost(matched.pageUrl);
+          if (parsed && parsed.site === site) {
+            unmatched[0].post = parsed;
+            unmatched[0].matchedStoryObs = matched;
+            if (matched.title) unmatched[0].title = matched.title;
+          }
+        }
+      }
     }
   }
 
@@ -598,8 +1000,8 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
     const directVariants = collectDirectVariants(item.video, item.shadowHost, item.owner, resolvedPost, item.title, item.poster);
     const direct = directVariants[0]?.videoUrl || '';
     const isStory =
-      (site === 'instagram' || site === 'facebook') &&
-      (resolvedPost.kind === 'story' || /\/stories\//i.test(resolvedPost.pageUrl) || /\/stories\//i.test(pageUrl));
+      STORY_SITES.has(site) &&
+      (resolvedPost.kind === 'story' || isStoryUrl(resolvedPost.pageUrl) || isStoryUrl(pageUrl));
     const pillOffset = isStory ? {top: 54, right: 12} : null;
 
     visible.push({
@@ -609,6 +1011,12 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
       pillOffset,
       pageUrl: resolvedPost.pageUrl,
       postId: resolvedPost.id,
+      ...(isStory ? {
+        kind: 'story',
+        mediaKind: 'video',
+        bucketId: resolvedPost.bucketId || item.matchedStoryObs?.bucketId || current?.bucketId || '',
+        user: resolvedPost.user || item.matchedStoryObs?.user || current?.user || ''
+      } : {}),
       index: resolvedPost.index || 1,
       poster: item.poster,
       direct,
@@ -617,6 +1025,11 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
       playing: item.playing,
       area: item.area
     });
+  }
+
+  if (!visible.length && !candidates.length && pageIsStory) {
+    const photoStory = detectPhotoStoryPlayer(doc, site, pageUrl, view, current, observedPosts);
+    if (photoStory) visible.push(photoStory);
   }
 
   return visible

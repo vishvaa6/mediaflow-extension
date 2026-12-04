@@ -1,5 +1,5 @@
 import {videoKey} from '../../../assets/js/video-details.js';
-import {isViewportManagedSite} from '../../../assets/js/social-media.js';
+import {isViewportManagedSite, isStoryImageFormat} from '../../../assets/js/social-media.js';
 import {mediaHeaders} from '../../../assets/js/media-headers.js';
 import {settingsStorage} from '../../../assets/js/storage.js';
 import {
@@ -84,7 +84,8 @@ function enqueueDetectedVideo(btn) {
     : state.customFilename || video.title || state.activePageTitle || 'video';
   const cleanTitle = cleanFileName(title, state.useChannelFolder);
   const normalizedFmt = normalizeFormat(video.format, video.videoUrl);
-  const qualStr = Array.isArray(video.quality) ? String(video.quality[0]) : String(video.quality || 'Auto');
+  const isImage = isStoryImageFormat(normalizedFmt);
+  const qualStr = Array.isArray(video.quality) ? String(video.quality[0]) : String(video.quality || (isImage ? 'Photo' : 'Auto'));
 
   chrome.runtime.sendMessage(
     {
@@ -92,7 +93,7 @@ function enqueueDetectedVideo(btn) {
       url: video.videoUrl,
       fileName: cleanTitle,
       format: normalizedFmt,
-      outputFormat: state.outputFormat,
+      outputFormat: isImage ? 'source' : state.outputFormat,
       quality: qualStr,
       pageUrl: video.pageUrl || state.activePageUrl,
       title: video.title || state.activePageTitle || title,
