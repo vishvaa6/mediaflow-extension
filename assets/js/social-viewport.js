@@ -13,7 +13,8 @@ import {visibleArea} from './viewport.js';
 const STORY_SITES = new Set(['instagram', 'facebook', 'tiktok']);
 
 export function isStoryUrl(url) {
-  return typeof url === 'string' && /\/(?:stories|story)\//i.test(url);
+  if (typeof url !== 'string' || !url.trim()) return false;
+  return socialPost(url)?.kind === 'story';
 }
 
 function storyImageFormat(url, hint = '') {
@@ -623,10 +624,10 @@ function detectPhotoStoryPlayer(doc, site, pageUrl, view, current, observedPosts
     let resolvedPost = null;
     if (matchedObs?.pageUrl) {
       const parsed = socialPost(matchedObs.pageUrl);
-      if (parsed && parsed.site === site) resolvedPost = parsed;
+      if (parsed && parsed.site === site && parsed.kind === 'story') resolvedPost = parsed;
     }
     if (!resolvedPost) resolvedPost = ownerPost || current;
-    if (!resolvedPost) continue;
+    if (!resolvedPost || resolvedPost.kind !== 'story') continue;
 
     const title = matchedObs?.title || extractTitle(owner, cand.img, null, site, doc);
     const directVariants = collectPhotoStoryVariants(matchedObs, cand.img, cand.imgSrc, resolvedPost, title, site);

@@ -1892,3 +1892,143 @@ test('Security and end-to-end photo Story download pipeline enforce strict video
     else globalThis.chrome = prevChrome;
   }
 });
+
+test('Regression tests: FB bucket avatar isolation, nested playable_video on numeric Story URLs, and query-string /stories/ non-Story rejection', async () => {
+  // 1 & 2. FB bucket with owner avatar + bucket preview_image + nested playable_video with distinct numeric video ID
+  const bucketId = '100012345678901';
+  const cardId = 'UzpfSVNDOjEwMDAxMjM0NTY3ODkwMTo5OQ==';
+  const fbBucketPayload = {
+    data: {
+      bucket: {
+        id: bucketId,
+        url: `https://www.facebook.com/stories/${bucketId}/`,
+        preview_image: {uri: 'https://scontent.xx.fbcdn.net/v/t39/bucket-preview.jpg'},
+        story_bucket_owner: {
+          __typename: 'User',
+          id: bucketId,
+          name: 'Studio Owner',
+          url: `https://www.facebook.com/stories/${bucketId}/`,
+          image: {uri: 'https://scontent.xx.fbcdn.net/v/t39/owner-avatar.jpg'}
+        },
+        unified_stories: {
+          edges: [
+            {
+              node: {
+                id: cardId,
+                attachments: [
+                  {
+                    media: {
+                      __typename: 'Video',
+                      id: '444555666777',
+                      preferred_thumbnail: {image: {uri: 'https://scontent.xx.fbcdn.net/v/t15/video_thumb.jpg'}},
+                      playable_video: {
+                        id: '555666777888',
+                        width: 1080,
+                        height: 1920,
+                        browser_native_hd_url: 'https://video.xx.fbcdn.net/v/t42/nested_playable_hd.mp4'
+                      }
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    }
+  };
+
+  // Bucket URL must extract ONLY the nested playable_video MP4 — never owner-avatar.jpg, bucket-preview.jpg, thumb.jpg, or double-bucket URL
+  const bucketExtracted = extractSocialMedia(fbBucketPayload, `https://www.facebook.com/stories/${bucketId}/`);
+  assert.equal(bucketExtracted.length, 1);
+  assert.equal(bucketExtracted[0].videoUrl, 'https://video.xx.fbcdn.net/v/t42/nested_playable_hd.mp4');
+  assert.equal(bucketExtracted[0].format, 'mp4');
+  assert.equal(bucketExtracted[0].pageUrl, `https://www.facebook.com/stories/${bucketId}/${cardId}/`);
+  assert.ok(bucketExtracted.every(v => !v.videoUrl.includes('owner-avatar') && !v.videoUrl.includes('bucket-preview') && !v.videoUrl.includes('video_thumb')));
+
+  // Concrete numeric Story card URL must also traverse nested playable_video with a different numeric video ID
+  const numericCardId = '999888777666';
+  const numericCardPayload = {
+    id: numericCardId,
+    attachments: [{
+      media: {
+        __typename: 'Video',
+        id: '111222333444',
+        preferred_thumbnail: {image: {uri: 'https://scontent.xx.fbcdn.net/v/t15/num_thumb.jpg'}},
+        playable_video: {
+          id: '555666777888',
+          browser_native_hd_url: 'https://video.xx.fbcdn.net/v/t42/numeric_card_hd.mp4'
+        }
+      }
+    }]
+  };
+  const numericCardRes = extractSocialMedia(numericCardPayload, `https://www.facebook.com/stories/${bucketId}/${numericCardId}/`);
+  assert.equal(numericCardRes.length, 1);
+  assert.equal(numericCardRes[0].videoUrl, 'https://video.xx.fbcdn.net/v/t42/numeric_card_hd.mp4');
+  assert.equal(numericCardRes[0].format, 'mp4');
+
+  // socialMain/index.js must NOT capture bucket preview_image or story_bucket_owner avatar as standalone Story cards
+  const code = fs.readFileSync(path.join(repoRoot, 'src/pages/socialMain/index.js'), 'utf8');
+  const listeners = new Map();
+  const dispatched = [];
+  const doc = {
+    readyState: 'complete',
+    documentElement: {},
+    querySelectorAll: () => [{
+      nodeType: 1,
+      tagName: 'SCRIPT',
+      id: '',
+      getAttribute: n => (n === 'type' ? 'application/json' : null),
+      hasAttribute: n => n === 'data-sjs',
+      textContent: JSON.stringify(fbBucketPayload)
+    }],
+    addEventListener: (t, fn) => { listeners.set(t, [...(listeners.get(t) || []), fn]); },
+    dispatchEvent: ev => { dispatched.push(ev); for (const fn of listeners.get(ev.type) || []) fn(ev); return true; }
+  };
+  const sandbox = {
+    location: {hostname: 'www.facebook.com', pathname: `/stories/${bucketId}/`, href: `https://www.facebook.com/stories/${bucketId}/`},
+    document: doc,
+    window: {fetch: async () => ({ok: true, clone: () => ({text: async () => ''})})},
+    history: {pushState() {}, replaceState() {}},
+    XMLHttpRequest: class { open() {} addEventListener() {} },
+    CustomEvent: class { constructor(type, init = {}) { this.type = type; this.detail = init.detail; } },
+    Event: class { constructor(type) { this.type = type; } },
+    URL, atob, JSON, Map, Set, WeakSet, Reflect, Promise, Object, Array, Number, String, Boolean, Math
+  };
+  vm.runInNewContext(code, sandbox);
+  const posts = JSON.parse(dispatched.filter(e => e.type === 'mediaflow:social:media').at(-1).detail).posts;
+  const storyPosts = posts.filter(p => p.kind === 'story');
+  assert.equal(storyPosts.length, 1, 'only the real Story card should be captured, never bucket preview or owner avatar');
+  assert.equal(storyPosts[0].id, cardId);
+  assert.equal(storyPosts[0].variants[0].videoUrl, 'https://video.xx.fbcdn.net/v/t42/nested_playable_hd.mp4');
+  assert.ok(posts.every(p => !JSON.stringify(p).includes('owner-avatar') && !JSON.stringify(p).includes('bucket-preview')));
+
+  // 3. isStoryUrl and Photo Story detection reject /stories/ in query strings and /stories/create/
+  assert.equal(isStoryUrl('https://www.instagram.com/p/C8AbCdEfG12/?next=/stories/alice/'), false);
+  assert.equal(isStoryUrl('https://www.facebook.com/watch/?v=123456&ref=/stories/1000/'), false);
+  assert.equal(isStoryUrl('https://www.facebook.com/stories/create/'), false);
+  assert.equal(isStoryUrl('https://www.instagram.com/stories/highlights/'), false);
+  assert.equal(isStoryUrl('https://www.tiktok.com/@studio/video/7411223344556677889?from=/story/12345'), false);
+
+  const view = makeView({width: 1280, height: 800});
+  const photoPostDoc = makeDocument({title: 'Regular IG Photo Post'});
+  const postWrap = makeNode({tag: 'article', parent: photoPostDoc.body, ownerDocument: photoPostDoc, rect: {left: 420, top: 80, right: 860, bottom: 700, width: 440, height: 620}});
+  makeNode({
+    tag: 'img',
+    attrs: {src: 'https://scontent.cdninstagram.com/v/t51/regular_feed_photo.jpg'},
+    parent: postWrap,
+    ownerDocument: photoPostDoc,
+    rect: {left: 420, top: 80, right: 860, bottom: 700, width: 440, height: 620},
+    extra: {currentSrc: 'https://scontent.cdninstagram.com/v/t51/regular_feed_photo.jpg', naturalWidth: 1080, naturalHeight: 1350}
+  });
+  assert.deepEqual(
+    visibleSocialPlayers(photoPostDoc, 'https://www.instagram.com/p/C8AbCdEfG12/?next=/stories/alice/', view),
+    [],
+    'regular /p/ photo post with /stories/ in query string must never get a Photo Story pill'
+  );
+  assert.deepEqual(
+    visibleSocialPlayers(photoPostDoc, 'https://www.facebook.com/stories/create/', view),
+    [],
+    'Facebook /stories/create/ must never get a Photo Story pill'
+  );
+});

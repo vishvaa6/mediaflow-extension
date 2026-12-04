@@ -1,7 +1,7 @@
 import {icon} from '../../../../assets/js/icons.js';
 import {isXPage} from '../../../../assets/js/x-media.js';
 import {isMissavPage} from '../../../../assets/js/missav-media.js';
-import {isViewportManagedSite, isStoryImageFormat, socialPlatform, socialPlatformLabel} from '../../../../assets/js/social-media.js';
+import {isViewportManagedSite, isStoryImageFormat, socialPlatform, socialPlatformLabel, socialPost} from '../../../../assets/js/social-media.js';
 import {
   state,
   queuePageSize,
@@ -114,7 +114,7 @@ function renderTaskCard(task) {
 function renderDetectedView(queuedUrls) {
   const socialSite = socialPlatform(state.activePageUrl);
   const socialLabel = socialSite ? socialPlatformLabel(socialSite) : '';
-  const isStoryPage = Boolean(socialSite && /\/(?:stories|story)\//i.test(state.activePageUrl));
+  const isStoryPage = Boolean(socialSite && socialPost(state.activePageUrl)?.kind === 'story');
   const sectionTitle = isXPage(state.activePageUrl)
     ? 'Visible X videos'
     : isMissavPage(state.activePageUrl)

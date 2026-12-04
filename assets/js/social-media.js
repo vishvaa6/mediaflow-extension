@@ -1314,7 +1314,7 @@ function collectFacebookVideoUrls(node, post, collector, title, thumbnail, depth
     if (!child || typeof child !== 'object') continue;
     // Do not cross into a nested object explicitly belonging to another video ID.
     const childId = String(child.id || child.video_id || '');
-    if (childId && /^\d{4,25}$/.test(childId) && /^\d{4,25}$/.test(post.id) && childId !== post.id) continue;
+    if (post.kind !== 'story' && childId && /^\d{4,25}$/.test(childId) && /^\d{4,25}$/.test(post.id) && childId !== post.id) continue;
     added += collectFacebookVideoUrls(child, post, collector, title, thumbnail, depth + 1, seen, meta);
   }
   return added;
@@ -1410,7 +1410,9 @@ function extractFacebook(obj, post, collector) {
         if (!bucketMatches && cardId !== post.id && !cardUrlMatch) continue;
         extractFacebookStoryCard(card, post, collector, {bucketId, user, slideIndex: i + 1, slideCount: list.length});
       }
+      return;
     }
+    if (post.isBucket || obj.unified_stories || obj.story_bucket_owner) return;
   }
 
   const candidates = [
@@ -1438,6 +1440,7 @@ function extractFacebook(obj, post, collector) {
   if (!matched) return;
 
   if (post.kind === 'story') {
+    if (post.isBucket || obj.__typename === 'User' || obj.__typename === 'Page') return;
     const user = String(obj.story_bucket_owner?.name || obj.owner?.name || obj.actors?.[0]?.name || '').trim();
     extractFacebookStoryCard(obj, post, collector, {bucketId: post.bucketId || '', user});
     return;

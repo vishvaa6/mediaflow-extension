@@ -751,21 +751,34 @@
         }
         capturedFbStoryCards?.add(card);
       }
+      capturedFbStoryCards?.add(obj);
+      if (obj.story_bucket_owner && typeof obj.story_bucket_owner === 'object') capturedFbStoryCards?.add(obj.story_bucket_owner);
+      if (obj.owner && typeof obj.owner === 'object') capturedFbStoryCards?.add(obj.owner);
+      return changed;
     }
 
     // Standalone Facebook Story card (base64 ID or explicit Story card markers)
     const rawStoryId = String(obj.id || obj.story_card_id || '');
+    const isBucketOrOwner = Boolean(
+      obj.unified_stories ||
+      obj.story_bucket_owner ||
+      obj.__typename === 'User' ||
+      obj.__typename === 'Page'
+    );
     if (
+      !isBucketOrOwner &&
       !capturedFbStoryCards?.has(obj) &&
       /^[A-Za-z0-9_=%+-]{4,160}$/.test(rawStoryId)
     ) {
+      const storyUrlStr = String(obj.permalink_url || obj.url || '');
+      const hasCardStoryUrl = /\/stories\/[A-Za-z0-9._~=%+-]{2,160}\/[A-Za-z0-9_=%+-]{4,160}(?:\/|$|[?#])/i.test(storyUrlStr);
       const explicitStoryCard = Boolean(
         obj.story_card_info ||
         obj.story_card_seen_state ||
         obj.story_default_background ||
         obj.story_overlays ||
         obj.is_story_card ||
-        /\/stories\//i.test(String(obj.permalink_url || obj.url || ''))
+        hasCardStoryUrl
       );
       const onStoryPageCard = Boolean(
         currentFbStoryBucket() &&
