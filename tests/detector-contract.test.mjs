@@ -11,6 +11,7 @@ import {
 } from '../assets/js/media-detection.js';
 import {xDetector, installXDetection} from '../assets/js/x-detection.js';
 import {missavDetector, visibleMissavEntries, installMissavDetection} from '../assets/js/missav-detection.js';
+import {socialDetector, installSocialDetection} from '../assets/js/social-detection.js';
 import {genericPlayerDetector, collectGenericPlayers, installGenericPlayerDetection, isThumbnailPreviewVideo} from '../assets/js/generic-player-detection.js';
 
 function makeView({width = 1280, height = 800} = {}) {
@@ -137,15 +138,16 @@ test('all built-in detectors preserve legacy exports and expose the shared detec
   assert.equal(typeof installXDetection, 'function');
   assert.equal(typeof visibleMissavEntries, 'function');
   assert.equal(typeof installMissavDetection, 'function');
+  assert.equal(typeof installSocialDetection, 'function');
   assert.equal(typeof collectGenericPlayers, 'function');
   assert.equal(typeof installGenericPlayerDetection, 'function');
   assert.equal(typeof detectDocumentMedia, 'function');
   assert.equal(typeof installMediaDetection, 'function');
 
-  assert.deepEqual(SITE_DETECTORS.map(d => d.id), ['x', 'missav']);
-  assert.deepEqual(DETECTORS.map(d => d.id), ['x', 'missav', 'generic-player', 'document']);
+  assert.deepEqual(SITE_DETECTORS.map(d => d.id), ['x', 'missav', 'social']);
+  assert.deepEqual(DETECTORS.map(d => d.id), ['x', 'missav', 'social', 'generic-player', 'document']);
 
-  for (const detector of [xDetector, missavDetector, genericPlayerDetector, documentDetector, ...DETECTORS]) {
+  for (const detector of [xDetector, missavDetector, socialDetector, genericPlayerDetector, documentDetector, ...DETECTORS]) {
     assert.equal(Object.isFrozen(detector), true);
     assert.equal(typeof detector.id, 'string');
     assert.equal(typeof detector.matches, 'function');
@@ -162,6 +164,31 @@ test('all built-in detectors preserve legacy exports and expose the shared detec
   assert.equal(missavDetector.matches('https://missav123.com/dm36/en/abc-123'), true);
   assert.equal(missavDetector.matches('https://missav.ws.evil.test/en/abc-123'), false);
   assert.equal(genericPlayerDetector.matches('https://missav.ws/en/abc-123'), false);
+
+  for (const socialUrl of [
+    'https://www.instagram.com/reel/C9AbCdEf123/',
+    'https://www.facebook.com/watch/?v=1234567890',
+    'https://fb.watch/abc123XYZ/',
+    'https://www.threads.net/@alice/post/C9Thr12345',
+    'https://www.threads.com/@alice/post/C9Thr12345',
+    'https://www.tiktok.com/@alice/video/7345678901234567890',
+    'https://www.reddit.com/r/videos/comments/abc123/demo/',
+    'https://redd.it/abc123',
+    'https://bsky.app/profile/alice.bsky.social/post/3ktest123',
+    'https://www.pinterest.com/pin/123456789012345678/',
+    'https://pin.it/abc123',
+    'https://www.linkedin.com/feed/update/urn:li:activity:7123456789012345678/'
+  ]) {
+    assert.equal(socialDetector.matches(socialUrl), true, `socialDetector must match ${socialUrl}`);
+    assert.equal(genericPlayerDetector.matches(socialUrl), false, `genericPlayerDetector must exclude ${socialUrl}`);
+  }
+  for (const nonSocial of [
+    'https://instagram.com.evil.test/reel/C9AbCdEf123/',
+    'https://video.bsky.app/watch/did:plc:123/cid/playlist.m3u8',
+    'https://tiktok.com.evil.test/@alice/video/7345678901234567890'
+  ]) {
+    assert.equal(socialDetector.matches(nonSocial), false, `socialDetector must reject ${nonSocial}`);
+  }
 
   assert.equal(genericPlayerDetector.matches('https://example.test/watch/1'), true);
   assert.equal(documentDetector.matches('https://example.test/watch/1'), true);
@@ -218,6 +245,40 @@ test('missavDetector.collect collects visible MissAV main player and thumbnail c
   assert.equal(matched.items[1].main, false);
   assert.equal(matched.items[1].title, 'DEF-456 Card');
   assert.equal(matched.items[1].thumbnail, 'https://cdn.missav.test/def-456.jpg');
+});
+
+test('socialDetector.collect collects visible social players through the shared contract', () => {
+  const url = 'https://www.instagram.com/';
+  const view = makeView();
+  const doc = makeDocument({title: 'Instagram'});
+  const article = makeNode({tag: 'article', parent: doc.body, ownerDocument: doc});
+  makeNode({tag: 'a', attrs: {href: '/reel/C9ReelDemo1/'}, parent: article, ownerDocument: doc});
+  const playerWrap = makeNode({tag: 'div', parent: article, ownerDocument: doc});
+  makeNode({
+    tag: 'video',
+    attrs: {
+      src: 'https://scontent.cdninstagram.com/v/t50.2886-16/reel_720.mp4',
+      poster: 'https://scontent.cdninstagram.com/v/t51.2885-15/poster.jpg',
+      'aria-label': 'Sunset Reel'
+    },
+    parent: playerWrap,
+    ownerDocument: doc,
+    extra: {
+      currentSrc: 'https://scontent.cdninstagram.com/v/t50.2886-16/reel_720.mp4',
+      videoWidth: 720,
+      videoHeight: 1280,
+      paused: false,
+      ended: false
+    }
+  });
+
+  const [matched] = runDetectors(SITE_DETECTORS, {doc, url, context: {view}, firstOnly: true});
+  assert.equal(matched.id, 'social');
+  assert.equal(matched.items.length, 1);
+  assert.equal(matched.items[0].site, 'instagram');
+  assert.equal(matched.items[0].postId, 'C9ReelDemo1');
+  assert.equal(matched.items[0].pageUrl, 'https://www.instagram.com/reel/C9ReelDemo1/');
+  assert.match(matched.items[0].direct, /scontent\.cdninstagram\.com\/.*reel_720\.mp4/);
 });
 
 test('genericPlayerDetector.collect and documentDetector.collect work through runDetectors', () => {

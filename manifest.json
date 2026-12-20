@@ -6,6 +6,7 @@
   "description": "__MSG_extensionDescription__",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "downloads",
     "offscreen",
     "declarativeNetRequest",
@@ -13,8 +14,13 @@
     "scripting",
     "tabs",
     "alarms",
-    "webRequest"
+    "webRequest",
+    "history",
+    "sidePanel"
   ],
+  "side_panel": {
+    "default_path": "src/pages/popup/index.html?surface=sidepanel"
+  },
   "host_permissions": [
     "<all_urls>"
   ],
@@ -40,6 +46,26 @@
       "run_at": "document_start",
       "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
       "js": ["src/pages/xMain/index.js"],
+      "world": "MAIN"
+    },
+    {
+      "run_at": "document_start",
+      "matches": [
+        "https://*.instagram.com/*",
+        "https://*.facebook.com/*",
+        "https://fb.watch/*",
+        "https://*.threads.net/*",
+        "https://*.threads.com/*",
+        "https://*.tiktok.com/*",
+        "https://*.reddit.com/*",
+        "https://redd.it/*",
+        "https://bsky.app/*",
+        "https://*.bsky.app/*",
+        "https://*.pinterest.com/*",
+        "https://pin.it/*",
+        "https://*.linkedin.com/*"
+      ],
+      "js": ["src/pages/socialMain/index.js"],
       "world": "MAIN"
     },
     {
@@ -90,6 +116,7 @@
         "src/pages/popup/overlay.html",
         "assets/js/*.js",
         "assets/css/*.css",
+        "assets/icons/*.svg",
         "assets/fonts/*",
         "js/*.js",
         "icon-128.png",

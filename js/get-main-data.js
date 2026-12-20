@@ -1,5 +1,6 @@
 (function () {
   function getDeepValue(obj, path) {
+    if (!path) return undefined;
     const keys = path.split('.');
     return keys.reduce((accumulator, key) => {
       if (accumulator === undefined || accumulator === null) {
@@ -8,9 +9,12 @@
       return accumulator[key];
     }, obj);
   }
-  const datapathEl = document.querySelector('#main-inject-js');
-  const dPath = datapathEl.getAttribute('data-path');
-  const finalValue = getDeepValue(window, dPath);
+  let finalValue = undefined;
+  try {
+    const datapathEl = document.querySelector('#main-inject-js');
+    const dPath = datapathEl?.getAttribute('data-path') || '';
+    finalValue = getDeepValue(window, dPath);
+  } catch (e) {}
   window.postMessage({
     type: 'main-window-data',
     data: finalValue,

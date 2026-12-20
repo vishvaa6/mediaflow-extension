@@ -68,12 +68,12 @@ export async function waitForData(promise,controller,timeout=60000) {
   } catch(error) { throw signal.aborted ? signal.reason || error : networkError(error); }
   finally {clearTimeout(timer);signal.removeEventListener('abort',abort);}
 }
-export async function fetchBytes(url,{headers={},signal,fetcher=fetch,timeout=60000,maxBytes=Infinity}={}) {
+export async function fetchBytes(url,{headers={},signal,fetcher=fetch,timeout=60000,maxBytes=Infinity,credentials='include',cache='no-store'}={}) {
   const controller=new AbortController(),abort=()=>controller.abort(signal.reason);
   signal?.throwIfAborted();signal?.addEventListener('abort',abort,{once:true});
   let reader;
   try {
-    const response=await waitForData(fetcher.call(globalThis,url,{headers,signal:controller.signal,credentials:'include',cache:'no-store'}),controller,timeout);
+    const response=await waitForData(fetcher.call(globalThis,url,{headers,signal:controller.signal,credentials,cache}),controller,timeout);
     if (!response.ok) {
       await response.body?.cancel();
       throw Object.assign(Error(`HTTP ${response.status}: unable to fetch this resource`),{code:'HTTP',status:response.status,retryAfter:retryAfterMs(response.headers.get('Retry-After'))});

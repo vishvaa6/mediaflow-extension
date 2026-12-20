@@ -1,10 +1,60 @@
 import {crawlProfile} from './profile-scanner.js';
 import {safeFilePart} from './media-resolver.js';
-import {profileKey, downloadedRecord, videoKey} from './video-details.js';
+import {profileKey, createDownloadedLookup, videoKey} from './video-details.js';
 import {changeSelection, selectionView} from './profile-selection.js';
 import {mediaHeaders} from './media-headers.js';
+import {detectPlatformName} from './file-organizer.js';
+
+const IMAGE_KIND_RE = /^(?:image|photo|carousel)$/i;
+const IMAGE_EXT_RE = /^(?:jpe?g|png|webp|avif|gif|bmp|svg)$/i;
+
+function inferItemMediaType(video = {}) {
+  const raw = String(video.mediaType || '').trim().toLowerCase();
+  if (raw === 'stories' || raw === 'story' || video.isStory) return 'Stories';
+  if (raw === 'photos' || raw === 'photo' || raw === 'image' || IMAGE_KIND_RE.test(video.kind || '')) return 'Photos';
+  const fmt = String(video.format || '').trim().toLowerCase();
+  if (IMAGE_EXT_RE.test(fmt)) return 'Photos';
+  return 'Videos';
+}
+
+function expandBatchVideos(videos = []) {
+  const out = [];
+  for (const video of Array.isArray(videos) ? videos : []) {
+    if (!video || typeof video !== 'object') continue;
+    const slides = Array.isArray(video.slides) && video.slides.length > 1
+      ? video.slides
+      : (String(video.kind || '').toLowerCase() === 'carousel' && Array.isArray(video.mediaVariants) && video.mediaVariants.length > 1
+          ? video.mediaVariants
+          : null);
+    if (!slides) {
+      out.push(video);
+      continue;
+    }
+    slides.forEach((slide, idx) => {
+      const slideUrl = slide?.url || slide?.videoUrl || slide?.src || '';
+      const num = String(idx + 1).padStart(2, '0');
+      const slideTitle = `${video.title || 'Carousel'} - ${num}`;
+      const slideThumb = slide?.thumbnail || (slide?.kind === 'image' || IMAGE_EXT_RE.test(slide?.format || '') ? slideUrl : video.thumbnail);
+      out.push({
+        ...video,
+        id: `${video.id || video.url || 'item'}-${num}`,
+        title: slideTitle,
+        ...(slideUrl ? {videoUrl: slideUrl} : {}),
+        ...(slide?.format ? {format: slide.format} : {}),
+        ...(slide?.kind ? {kind: slide.kind} : {}),
+        thumbnail: slideThumb || video.thumbnail || '',
+        mediaType: slide?.kind === 'video' ? 'Videos' : inferItemMediaType(video),
+        mediaVariants: undefined,
+        slides: undefined
+      });
+    });
+  }
+  return out;
+}
 
 const PAUSABLE_BATCH_STATUSES = ['queued', 'downloading', 'retrying'];
+const MAX_CANCELLED_BATCHES = 64;
+const BATCH_PROGRESS_THROTTLE_MS = 150;
 
 export function createProfileBatch({
   admit,
@@ -29,6 +79,16 @@ export function createProfileBatch({
 }) {
   const cancelledBatches = new Set();
   const pausedBatches = new Set();
+  const markBatchCancelled = id => {
+    if (!id) return;
+    if (cancelledBatches.has(id)) cancelledBatches.delete(id);
+    cancelledBatches.add(id);
+    while (cancelledBatches.size > MAX_CANCELLED_BATCHES) {
+      const oldest = cancelledBatches.values().next().value;
+      if (oldest === undefined) break;
+      cancelledBatches.delete(oldest);
+    }
+  };
   let scanController = null;
   let scanPromise;
   let clearingProfile = false;
@@ -62,38 +122,72 @@ export function createProfileBatch({
     job.batch = batch;
     try {
       const settings = await settingsStorage.get();
+      let isDownloaded = createDownloadedLookup((await historyStorage.get()).records || []);
+      const queuedVideoKeys = new Set();
+      for (const task of (await queueStorage.get()).tasks || []) {
+        const existingKey = videoKey(task?.pageUrl);
+        if (existingKey) queuedVideoKeys.add(existingKey);
+      }
+      const creator = safeFilePart(message.profileName || 'Creator');
+      let lastStateWriteAt = 0;
+      const writeBatchState = async (force = false) => {
+        const now = Date.now();
+        if (!force && now - lastStateWriteAt < BATCH_PROGRESS_THROTTLE_MS) return;
+        lastStateWriteAt = now;
+        await chrome.storage.local.set({profileBatchState: batch});
+      };
       for (let index = batch.processed; index < message.videos.length; index++) {
         const video = message.videos[index];
         signal.throwIfAborted();
+        let wasPaused = false;
         while (pausedBatches.has(job.id)) {
+          wasPaused = true;
           const revision = getRoomRevision();
           await waitForQueueRoom(signal, revision);
         }
+        if (wasPaused) {
+          isDownloaded = createDownloadedLookup((await historyStorage.get()).records || []);
+          queuedVideoKeys.clear();
+          for (const task of (await queueStorage.get()).tasks || []) {
+            const existingKey = videoKey(task?.pageUrl);
+            if (existingKey) queuedVideoKeys.add(existingKey);
+          }
+        }
+        const key = videoKey(video.url);
         batch.currentTitle = video.title;
         batch.waitingForQueue = false;
-        await chrome.storage.local.set({profileBatchState: batch});
         try {
-          if (downloadedRecord((await historyStorage.get()).records || [], video.url, video.videoUrl)) {
+          if (isDownloaded(video.url, video.videoUrl, key)) {
             batch.skipped++;
             batch.processed++;
+            await writeBatchState(false);
             continue;
           }
-          if ((await queueStorage.get()).tasks.some(task => videoKey(task.pageUrl) === videoKey(video.url))) {
+          if (key && queuedVideoKeys.has(key)) {
             batch.skipped++;
             batch.processed++;
+            await writeBatchState(false);
             continue;
           }
-          const creator = safeFilePart(message.profileName || 'Creator');
+          await writeBatchState(true);
           const title = safeFilePart(video.title);
           const page = new URL(video.url);
           if (!/^https?:$/.test(page.protocol)) throw Error('Invalid video page URL');
+          const itemPlatform = video.platform || message.platform || detectPlatformName(page.href);
+          const mediaType = inferItemMediaType(video);
+          const imageOutputFormat = video.imageOutputFormat || message.imageOutputFormat || settings.imageOutputFormat || 'original';
+          const directUrl = (video.videoUrl && /^https?:\/\//i.test(video.videoUrl) && (video.kind === 'image' || IMAGE_EXT_RE.test(video.format || ''))) ? video.videoUrl : '';
           const task = {
-            url: '',
+            url: directUrl,
+            ...(video.format ? {format: video.format} : {}),
             quality: message.quality,
             outputFormat: message.outputFormat || settings.outputFormat || 'mp4',
+            imageOutputFormat,
             fileName: message.useChannelFolder ? `${creator}/${title}` : `${creator} - ${title}`,
             title: video.title,
-            creator: message.profileName,
+            creator: video.creator || message.profileName,
+            ...(itemPlatform ? {platform: itemPlatform} : {}),
+            mediaType,
             thumbnail: video.thumbnail,
             thumbnails: video.thumbnails,
             batchId: job.id,
@@ -106,10 +200,11 @@ export function createProfileBatch({
             if (await admit(task, signal)) break;
             if (!batch.waitingForQueue && !pausedBatches.has(job.id)) {
               batch.waitingForQueue = true;
-              await chrome.storage.local.set({profileBatchState: batch});
+              await writeBatchState(true);
             }
             await waitForQueueRoom(signal, revision);
           }
+          if (key) queuedVideoKeys.add(key);
           batch.waitingForQueue = false;
           batch.enqueued++;
         } catch (error) {
@@ -141,12 +236,12 @@ export function createProfileBatch({
       const matches = task => Boolean(targetId) && task.batchId === targetId;
       const job = batchJob && batchJob.id === targetId ? batchJob : null;
       if (job) {
-        cancelledBatches.add(job.id);
+        markBatchCancelled(job.id);
         job.controller.abort();
       }
       // Fence scheduling/completion before waiting for the resolving request to stop.
       for (const task of (await queueStorage.get()).tasks.filter(matches)) {
-        cancelledBatches.add(task.batchId);
+        markBatchCancelled(task.batchId);
         const entry = active.get(task.id);
         if (entry) {
           entry.deleted = true;
@@ -251,22 +346,49 @@ export function createProfileBatch({
     let scan = {status: 'scanning', profileUrl: url, videos: [], pagesScanned: 0, error: '', updatedAt: Date.now()};
     await chrome.storage.local.set({profileScanState: scan});
     try {
-      await ensureOffscreen();
-      await notify({type: 'profile-scan-keepalive', enabled: true});
-      const result = await crawlProfile(url, {
-        signal: scanController.signal,
-        fetchPage: pageUrl => fetchText(pageUrl, {Referer: pageUrl}, scanController.signal),
-        parsePage: async (html, pageUrl) => {
-          const parsed = await chrome.runtime.sendMessage({type: 'profile-parse-html', html, pageUrl});
-          if (!parsed?.ok) throw Error(parsed?.error || 'Unable to parse creator page');
-          return parsed.result;
-        },
-        onProgress: async progress => {
-          scan = {...scan, ...progress, updatedAt: Date.now()};
-          await chrome.storage.local.set({profileScanState: scan});
-        }
-      });
-      scan = {...scan, ...result, status: 'complete', updatedAt: Date.now()};
+      let socialScanner = null;
+      try {
+        socialScanner = await import('./social-profile-scanner.js');
+      } catch {}
+      const socialPlatformName = socialScanner?.isSocialProfileUrl?.(url)
+        ? socialScanner.socialProfilePlatform?.(url)
+        : '';
+      if (socialPlatformName === 'bsky' || socialPlatformName === 'reddit') {
+        await notify({type: 'profile-scan-keepalive', enabled: true});
+        const fetchJson = async (targetUrl, opts = {}) => {
+          const text = await fetchText(targetUrl, opts.headers || {Accept: 'application/json'}, opts.signal || scanController.signal);
+          return JSON.parse(text);
+        };
+        const crawler = socialPlatformName === 'bsky'
+          ? socialScanner.crawlBlueskyProfile
+          : socialScanner.crawlRedditProfile;
+        const result = await crawler(url, {
+          fetchJson,
+          signal: scanController.signal,
+          onProgress: async progress => {
+            scan = {...scan, ...progress, platform: socialPlatformName, updatedAt: Date.now()};
+            await chrome.storage.local.set({profileScanState: scan});
+          }
+        });
+        scan = {...scan, ...result, platform: socialPlatformName, status: 'complete', updatedAt: Date.now()};
+      } else {
+        await ensureOffscreen();
+        await notify({type: 'profile-scan-keepalive', enabled: true});
+        const result = await crawlProfile(url, {
+          signal: scanController.signal,
+          fetchPage: pageUrl => fetchText(pageUrl, {Referer: pageUrl}, scanController.signal),
+          parsePage: async (html, pageUrl) => {
+            const parsed = await chrome.runtime.sendMessage({type: 'profile-parse-html', html, pageUrl});
+            if (!parsed?.ok) throw Error(parsed?.error || 'Unable to parse creator page');
+            return parsed.result;
+          },
+          onProgress: async progress => {
+            scan = {...scan, ...progress, updatedAt: Date.now()};
+            await chrome.storage.local.set({profileScanState: scan});
+          }
+        });
+        scan = {...scan, ...result, status: 'complete', updatedAt: Date.now()};
+      }
     } catch (error) {
       scan = {...scan, status: scanController.signal.aborted ? 'stopped' : 'error', error: error.message, updatedAt: Date.now()};
     } finally {
@@ -274,6 +396,52 @@ export function createProfileBatch({
       await chrome.storage.local.set({profileScanState: scan});
       notify({type: 'profile-scan-keepalive', enabled: false});
     }
+  }
+
+  function appendSocialProfileItems({profileUrl, profileName = '', platform = '', items = []} = {}) {
+    const next = selectionOperation.then(async () => {
+      if (clearingProfile) return {addedCount: 0, totalCount: 0};
+      const cleanUrl = String(profileUrl || '').trim();
+      if (!cleanUrl) return {addedCount: 0, totalCount: 0};
+      const key = profileKey(cleanUrl, profileName);
+      const saved = (await chrome.storage.local.get('profileScanState')).profileScanState;
+      const sameProfile = saved?.profileUrl && profileKey(saved.profileUrl, saved.profileName) === key;
+      const existingVideos = sameProfile && Array.isArray(saved.videos) ? [...saved.videos] : [];
+      const seen = new Set();
+      for (const v of existingVideos) {
+        const vk = v?.url ? videoKey(v.url) : '';
+        if (vk) seen.add(`vk:${vk}`);
+        if (v?.id) seen.add(`id:${v.id}`);
+      }
+      let addedCount = 0;
+      for (const raw of Array.isArray(items) ? items : []) {
+        if (!raw || typeof raw !== 'object') continue;
+        const vk = raw.url ? videoKey(raw.url) : '';
+        const id = raw.id ? String(raw.id) : '';
+        if ((vk && seen.has(`vk:${vk}`)) || (id && seen.has(`id:${id}`))) continue;
+        if (vk) seen.add(`vk:${vk}`);
+        if (id) seen.add(`id:${id}`);
+        existingVideos.push(raw);
+        addedCount++;
+      }
+      const scan = {
+        status: 'complete',
+        profileUrl: cleanUrl,
+        profileName: profileName || (sameProfile ? saved.profileName : '') || detectPlatformName(platform || cleanUrl),
+        profileAvatar: (sameProfile ? saved.profileAvatar : '') || '',
+        platform: platform || (sameProfile ? saved.platform : '') || '',
+        videos: existingVideos,
+        pagesScanned: Math.max(1, (sameProfile ? Number(saved.pagesScanned) || 0 : 0)),
+        error: '',
+        updatedAt: Date.now()
+      };
+      if (addedCount > 0 || !sameProfile) {
+        await chrome.storage.local.set({profileScanState: scan});
+      }
+      return {addedCount, totalCount: existingVideos.length, scan};
+    });
+    selectionOperation = next.catch(() => {});
+    return next;
   }
 
   function startProfileScan(url) {
@@ -342,18 +510,22 @@ export function createProfileBatch({
       throw Error('Resume or cancel the current batch before starting another.');
     }
     if (!Array.isArray(message.videos) || !message.videos.length) throw Error('Select at least one new video');
+    const expandedVideos = expandBatchVideos(message.videos);
+    const normalizedMessage = expandedVideos.length !== message.videos.length
+      ? {...message, videos: expandedVideos}
+      : message;
     batchRunning = true;
     batchJob = {
       id: `batch-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-      profileKey: profileKey(message.profileUrl, message.profileName),
+      profileKey: profileKey(normalizedMessage.profileUrl, normalizedMessage.profileName),
       controller: new AbortController()
     };
     const initial = {
       id: batchJob.id,
       profileKey: batchJob.profileKey,
-      profileName: message.profileName,
+      profileName: normalizedMessage.profileName,
       status: 'running',
-      total: message.videos.length,
+      total: normalizedMessage.videos.length,
       processed: 0,
       enqueued: 0,
       skipped: 0,
@@ -362,8 +534,8 @@ export function createProfileBatch({
       currentTitle: ''
     };
     const job = batchJob;
-    const persisted = chrome.storage.local.set({profileBatchPlan: {id: job.id, message}, profileBatchState: initial});
-    job.promise = persisted.then(() => batchProfile(message, job, initial)).catch(error => {
+    const persisted = chrome.storage.local.set({profileBatchPlan: {id: job.id, message: normalizedMessage}, profileBatchState: initial});
+    job.promise = persisted.then(() => batchProfile(normalizedMessage, job, initial)).catch(error => {
       batchRunning = false;
       console.error(error);
     });
@@ -407,7 +579,7 @@ export function createProfileBatch({
     const batchData = await chrome.storage.local.get(['profileBatchState', 'profileBatchPlan']);
     const savedBatch = batchData.profileBatchState;
     if (savedBatch?.status === 'cancelled' || savedBatch?.status === 'cancelling') {
-      cancelledBatches.add(savedBatch.id);
+      markBatchCancelled(savedBatch.id);
       for (const task of (await queueStorage.get()).tasks.filter(task => task.batchId === savedBatch.id)) {
         await remove(task.id);
       }
@@ -437,6 +609,7 @@ export function createProfileBatch({
     cancelProfileBatch,
     batchAction,
     scanProfile,
+    appendSocialProfileItems,
     startProfileScan,
     stopProfileScan,
     updateSelection,

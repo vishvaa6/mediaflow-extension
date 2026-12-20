@@ -63,3 +63,53 @@ test('native fragmented HLS becomes an indexed MP4 with audio and video',async()
   run('ffmpeg',['-v','error','-xerror','-i',filename,'-f','null','-']);
   run('ffmpeg',['-v','error','-xerror','-ss','2.5','-i',filename,'-frames:v','10','-f','null','-']);
 });
+
+test('discontinuous fMP4 with timestamp reset to zero decodes cleanly',async()=>{
+  const files=new Map([['init',readFileSync(path.join(out,'native-init.mp4'))]]);
+  const units=[{cacheName:'init',isMap:true}];
+  for(let repeat=0;repeat<2;repeat++){
+    for(let i=0;i<2;i++){
+      const name=`disc-${repeat}-${i}`;
+      files.set(name,readFileSync(path.join(out,`native-${i}.m4s`)));
+      units.push({cacheName:name,duration:1,discontinuity:repeat});
+    }
+  }
+  await remuxToMp4({root:memoryRoot(files),units,output:'converted',fragmented:true});
+  const output=files.get('converted'),filename=path.join(out,'native-discontinuous.mp4');writeFileSync(filename,output);
+  assert.deepEqual(topBoxes(output),['ftyp','mdat','moov']);
+  const info=JSON.parse(run('ffprobe',['-v','error','-count_frames','-show_entries','stream=codec_type,nb_read_frames:format=duration','-of','json',filename]));
+  assert.equal(Number(info.streams.find(s=>s.codec_type==='video').nb_read_frames),100);
+  assert.ok(Math.abs(Number(info.format.duration)-4)<.2,JSON.stringify(info));
+  run('ffmpeg',['-v','error','-xerror','-i',filename,'-f','null','-']);
+});
+
+test('separate-audio fMP4 video and audio tracks mux into one playable indexed MP4',async()=>{
+  run('ffmpeg',['-y','-hide_banner','-loglevel','error','-f','lavfi','-i','testsrc=size=160x90:rate=25','-t','3','-c:v','libx264','-pix_fmt','yuv420p','-g','25','-an','-f','hls','-hls_segment_type','fmp4','-hls_time','1','-hls_playlist_type','vod','-hls_fmp4_init_filename',path.join(out,'sep-v-init.mp4'),'-hls_segment_filename',path.join(out,'sep-v-%d.m4s'),path.join(out,'sep-v.m3u8')]);
+  run('ffmpeg',['-y','-hide_banner','-loglevel','error','-f','lavfi','-i','sine=frequency=440:sample_rate=44100','-t','3','-vn','-c:a','aac','-f','hls','-hls_segment_type','fmp4','-hls_time','1','-hls_playlist_type','vod','-hls_fmp4_init_filename',path.join(out,'sep-a-init.mp4'),'-hls_segment_filename',path.join(out,'sep-a-%d.m4s'),path.join(out,'sep-a.m3u8')]);
+  const files=new Map([
+    ['v-init',readFileSync(path.join(out,'sep-v-init.mp4'))],
+    ['a-init',readFileSync(path.join(out,'sep-a-init.mp4'))]
+  ]);
+  const units=[
+    {cacheName:'v-init',isMap:true,track:'main'},
+    {cacheName:'a-init',isMap:true,track:'audio'}
+  ];
+  for(let i=0;i<3;i++){
+    files.set(`v-${i}`,readFileSync(path.join(out,`sep-v-${i}.m4s`)));
+    files.set(`a-${i}`,readFileSync(path.join(out,`sep-a-${i}.m4s`)));
+    units.push({cacheName:`v-${i}`,duration:1,track:'main'});
+    units.push({cacheName:`a-${i}`,duration:1,track:'audio'});
+  }
+  await remuxToMp4({root:memoryRoot(files),units,output:'converted',fragmented:true,audioFragmented:true});
+  const output=files.get('converted'),filename=path.join(out,'separate-audio.mp4');writeFileSync(filename,output);
+  assert.deepEqual(topBoxes(output),['ftyp','mdat','moov']);
+  const info=JSON.parse(run('ffprobe',['-v','error','-count_frames','-show_entries','stream=codec_type,codec_name,nb_read_frames:format=duration','-of','json',filename]));
+  const video=info.streams.find(s=>s.codec_type==='video');
+  const audio=info.streams.find(s=>s.codec_type==='audio');
+  assert.equal(video?.codec_name,'h264');
+  assert.equal(Number(video?.nb_read_frames),75);
+  assert.equal(audio?.codec_name,'aac');
+  assert.ok(Number(audio?.nb_read_frames)>100,JSON.stringify(audio));
+  assert.ok(Math.abs(Number(info.format.duration)-3)<.2,JSON.stringify(info));
+  run('ffmpeg',['-v','error','-xerror','-i',filename,'-f','null','-']);
+});

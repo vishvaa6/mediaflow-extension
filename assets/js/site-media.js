@@ -3,11 +3,14 @@ import {
   mediaFormat,
   mediaHeight,
   extractMedia,
-  extractSpankbangStreams
+  extractSpankbangStreams,
+  jsonAssignment
 } from './media-extraction.js';
+import {extractXhamsterInitials} from './xhamster-media.js';
 import {tagAttribute} from './kvs-media.js';
 import {isXPage, fetchXMedia} from './x-media.js';
 import {isMissavPage, extractMissavDefinitions} from './missav-media.js';
+import {isSocialPage, socialPlatform, extractSocialMediaFromHtml, fetchSocialMedia} from './social-media.js';
 import {normalizeSiteHost, isTopVideoSite} from './top-sites-registry.js';
 
 const TXXX_CHAR_MAP = {
@@ -223,6 +226,21 @@ async function resolvePlayerIframes(html, pageUrl, host, fetchText) {
 
 export async function siteDefinitions(html,pageUrl,fetchText) {
   if(isXPage(pageUrl))return fetchXMedia(pageUrl,fetchText);
+  if(isSocialPage(pageUrl)){
+    const fromHtml=typeof html==='string' && html ? extractSocialMediaFromHtml(html,pageUrl) : [];
+    const redditOnlyDash=socialPlatform(pageUrl)==='reddit' && fromHtml.length>0 &&
+      fromHtml.every(v=>/^https:\/\/v\.redd\.it\/[^/]+\/(?:DASH|CMAF)_\d+\.mp4(?:[?#]|$)/i.test(v.videoUrl));
+    if(fromHtml.length && !redditOnlyDash)return fromHtml;
+    if(typeof fetchText==='function'){
+      try{
+        const fetched=await fetchSocialMedia(pageUrl,fetchText);
+        if(fetched.length)return fetched;
+      }catch(error){
+        if(!fromHtml.length)throw error;
+      }
+    }
+    return fromHtml;
+  }
   const page=new URL(pageUrl),host=page.hostname.replace(/^www\./,'');
   if(host==='123av.com'){
     let embed;
@@ -257,6 +275,10 @@ export async function siteDefinitions(html,pageUrl,fetchText) {
     return typeof url==='string' && /^https?:/.test(url) ? [{videoUrl:url,format:mediaFormat(url),quality:0}] : [];
   }
   const normalizedHost = normalizeSiteHost(page.hostname);
+  if (normalizedHost === 'xhamster.com') {
+    const initials = jsonAssignment(html, /(?:window\.)?initials\s*=\s*/);
+    return extractXhamsterInitials(initials);
+  }
   if (normalizedHost === 'eporner.com') return resolveEporner(html, page, pageUrl, fetchText);
   if (normalizedHost === 'spankbang.com') return resolveSpankbang(html, pageUrl, fetchText);
   if (normalizedHost === 'beeg.com') return resolveBeeg(page, pageUrl, fetchText);

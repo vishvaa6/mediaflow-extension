@@ -6,6 +6,13 @@ import {computeKvsLicenseToken} from '../assets/js/kvs-media.js';
 import {mediaHeaders,exactRequestCondition} from '../assets/js/media-headers.js';
 import {createMediaDiscovery} from '../assets/js/media-discovery.js';
 import {is91PornPage,is91PornWatchPage} from '../assets/js/porn91-media.js';
+import {
+  isXhamsterHost,
+  decipherXhamsterHex,
+  decipherXhamsterUrl,
+  extractXhamsterInitials
+} from '../assets/js/xhamster-media.js';
+import {profileVideoElements} from '../assets/js/profile-scanner.js';
 
 const master='#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=100,RESOLUTION=1280x720\n720/list.m3u8?sig=fresh\n#EXT-X-STREAM-INF:BANDWIDTH=200,RESOLUTION=1920x1080\n1080/list.m3u8?sig=fresh';
 test('91porn watch pages resolve their video source with signed URLs intact',async()=>{
@@ -271,4 +278,209 @@ test('KVS sites resolve decoded function/0/ streams end-to-end through resolveMe
   const res=await resolveMedia(html,'https://porntrex.com/video/77/demo','2160',async()=>assert.fail(),{format:'mp4',strictQuality:true});
   assert.equal(res.url,`https://cdn.pt.test/get_file/1/${realHash}/77/77_4k.mp4/`);
   assert.equal(res.quality,'2160');
+});
+
+test('pornhub.org resolves 1440p and 2160p MP4/HLS metadata and sorts 2K/4K qualities accurately',async()=>{
+  const {sortQualities}=await import('../assets/js/video-details.js');
+  const html='var flashvars_999 = '+JSON.stringify({
+    mediaDefinitions:[
+      {format:'mp4',quality:['1440','1080','720'],videoUrl:'https://www.pornhub.org/video/get_media?s=abc'},
+      {format:'hls',quality:['1440','1080','720'],videoUrl:'https://cv-h.phncdn.com/hls/master.m3u8'}
+    ]
+  })+';';
+  const fetcher=async url=>{
+    if(url.includes('/video/get_media'))return JSON.stringify([
+      {format:'mp4',quality:'720',videoUrl:'https://cv.phncdn.com/videos/720p.mp4'},
+      {format:'mp4',quality:'1080',videoUrl:'https://cv.phncdn.com/videos/1080p.mp4'},
+      {format:'mp4',quality:'1440',videoUrl:'https://cv.phncdn.com/videos/1440p.mp4'}
+    ]);
+    return '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=8000000,RESOLUTION=2560x1440\n1440/index.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=4000000,RESOLUTION=1920x1080\n1080/index.m3u8';
+  };
+  const bestMp4=await resolveMedia(html,'https://www.pornhub.org/view_video.php?viewkey=ph1440','best',fetcher,{preferMp4:true});
+  assert.equal(bestMp4.quality,'1440');
+  assert.equal(bestMp4.format,'mp4');
+  assert.equal(bestMp4.url,'https://cv.phncdn.com/videos/1440p.mp4');
+
+  const exact1440=await resolveMedia(html,'https://www.pornhub.org/view_video.php?viewkey=ph1440','1440',fetcher,{format:'mp4',strictQuality:true});
+  assert.equal(exact1440.url,'https://cv.phncdn.com/videos/1440p.mp4');
+
+  const sorted=sortQualities([
+    {quality:'4K',format:'mp4'},
+    {quality:'1080p',format:'mp4'},
+    {quality:'2K',format:'mp4'},
+    {quality:'720p',format:'mp4'}
+  ]);
+  assert.deepEqual(sorted.map(v=>v.quality),['720p','1080p','2K','4K']);
+});
+
+function encodeXhamsterHex(algoId, seed, plain) {
+  let s = seed | 0;
+  const next = () => {
+    switch (algoId) {
+      case 1: s = (Math.imul(s, 1664525) + 1013904223) | 0; return s;
+      case 2: s = (s ^ (s << 13)) | 0; s = (s ^ (s >>> 17)) | 0; s = (s ^ (s << 5)) | 0; return s;
+      case 3: {
+        s = (s + (0x9e3779b9 | 0)) | 0;
+        let x = s ^ (s >>> 16);
+        x = Math.imul(x, 0x85ebca77 | 0);
+        x = x ^ (x >>> 13);
+        x = Math.imul(x, 0xc2b2ae3d | 0);
+        return (x ^ (x >>> 16)) | 0;
+      }
+      case 4: {
+        s = (s + (0x6d2b79f5 | 0)) | 0;
+        let x = (s << 7) | (s >>> 25);
+        x = (x + (0x9e3779b9 | 0)) | 0;
+        x = x ^ (x >>> 11);
+        return Math.imul(x, 0x27d4eb2d);
+      }
+      case 5: {
+        s = s ^ (s << 7);
+        s = s ^ (s >>> 9);
+        s = s ^ (s << 8);
+        s = (s + (0xa5a5a5a5 | 0)) | 0;
+        return s;
+      }
+      case 6: {
+        s = (Math.imul(s, 0x2c9277b5 | 0) + (0xac564b05 | 0)) | 0;
+        const s2 = s ^ (s >>> 18);
+        return (s2 >>> ((s >>> 27) & 31)) | 0;
+      }
+      case 7: {
+        s = (s + (0x9e3779b9 | 0)) | 0;
+        let e = s ^ (s << 5);
+        e = Math.imul(e, 0x7feb352d | 0);
+        e = e ^ (e >>> 15);
+        return Math.imul(e, 0x846ca68b | 0);
+      }
+      default:
+        throw Error('Unsupported algoId');
+    }
+  };
+  const bytes = [
+    algoId & 0xff,
+    seed & 0xff,
+    (seed >>> 8) & 0xff,
+    (seed >>> 16) & 0xff,
+    (seed >>> 24) & 0xff
+  ];
+  for (let i = 0; i < plain.length; i++) {
+    bytes.push((plain.charCodeAt(i) ^ (next() & 0xff)) & 0xff);
+  }
+  return bytes.map(b => b.toString(16).padStart(2, '0')).join('');
+}
+
+test('xHamster 7-algorithm hex cipher, host matcher, H.264 priority, and standard MP4 suppression work end-to-end', async () => {
+  assert.equal(isXhamsterHost('https://pt.xhamster.desi/videos/clip-xh123'), true);
+  assert.equal(isXhamsterHost('https://xhms.pro/videos/clip-xh123'), true);
+  assert.equal(isXhamsterHost('https://xhamster2.com/videos/clip-xh123'), true);
+  assert.equal(isXhamsterHost('https://xhamster.com.evil.test/videos/clip'), false);
+
+  for (let algo = 1; algo <= 7; algo++) {
+    const targetUrl = `https://cdn-${algo}.xhcdn.test/key=sig/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8`;
+    const pureHex = encodeXhamsterHex(algo, -0x12345678 + algo * 997, targetUrl);
+    assert.equal(decipherXhamsterHex(pureHex), targetUrl, `algo ${algo} pure hex`);
+    assert.equal(decipherXhamsterUrl(pureHex), targetUrl, `algo ${algo} decipherXhamsterUrl pure hex`);
+
+    const segPlain = `key=abc${algo},end=999`;
+    const segHex = encodeXhamsterHex(algo, 0x13579bdf + algo, segPlain);
+    const pathCipherUrl = `https://cdn.xhcdn.test/${segHex}/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8`;
+    assert.equal(
+      decipherXhamsterUrl(pathCipherUrl),
+      `https://cdn.xhcdn.test/${segPlain}/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8`,
+      `algo ${algo} path hex`
+    );
+  }
+
+  // Short/dummy hex strings are rejected while plain URLs pass through untouched
+  assert.equal(decipherXhamsterHex('01aabbcc'), '');
+  assert.equal(decipherXhamsterUrl('deadbeef1234'), '');
+  assert.equal(decipherXhamsterUrl('https://cdn.xhcdn.test/plain/master.m3u8'), 'https://cdn.xhcdn.test/plain/master.m3u8');
+
+  // extractXhamsterInitials prioritizes hls.h264 over av1 and suppresses standard MP4s when HLS exists
+  const h264Hex = encodeXhamsterHex(3, 0x2468ace0, 'https://cdn.xh.test/h264/_TPL_.h264.mp4.m3u8');
+  const av1Hex = encodeXhamsterHex(5, 0x11223344, 'https://cdn.xh.test/av1/_TPL_.av1.mp4.m3u8');
+  const brokenMp4Hex = encodeXhamsterHex(2, 0x55667788, 'https://cdn.xh.test/broken-404.mp4');
+  const initials = {
+    xplayerSettings: {
+      sources: {
+        hls: {
+          av1: {url: av1Hex},
+          h264: {url: h264Hex}
+        },
+        standard: {
+          h264: [{url: brokenMp4Hex, quality: '1080p'}]
+        }
+      }
+    }
+  };
+  const extracted = extractXhamsterInitials(initials);
+  assert.deepEqual(
+    extracted.map(d => d.videoUrl),
+    ['https://cdn.xh.test/h264/_TPL_.h264.mp4.m3u8', 'https://cdn.xh.test/av1/_TPL_.av1.mp4.m3u8']
+  );
+
+  // resolveMedia on xhamster.desi resolves deciphered HLS master without leaking standard MP4 or raw hex
+  const html = `<script>window.initials = ${JSON.stringify(initials)};</script>`;
+  const multiMaster = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=500000,RESOLUTION=256x144',
+    '144p.h264.mp4.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080',
+    '1080p.h264.mp4.m3u8'
+  ].join('\n');
+  const resolved = await resolveMedia(
+    html,
+    'https://xhamster.desi/videos/test-video-xhYCGtY',
+    'best',
+    async url => {
+      assert.equal(url, 'https://cdn.xh.test/h264/_TPL_.h264.mp4.m3u8');
+      return multiMaster;
+    }
+  );
+  assert.equal(resolved.url, 'https://cdn.xh.test/h264/1080p.h264.mp4.m3u8');
+  assert.equal(resolved.quality, '1080');
+});
+
+test('jable.tv inline hlsUrl and .loadSource() extract and expand HLS streams', async () => {
+  const htmlVar = `<script>var hlsUrl = 'https://cdn.jable.test/stream/master.m3u8?sig=1';</script>`;
+  const defsVar = extractMedia(htmlVar).definitions;
+  assert.equal(defsVar.length, 1);
+  assert.equal(defsVar[0].videoUrl, 'https://cdn.jable.test/stream/master.m3u8?sig=1');
+  assert.equal(defsVar[0].format, 'm3u8');
+
+  const res = await resolveMedia(htmlVar, 'https://jable.tv/videos/ipx-123/', '720', async url => {
+    assert.equal(url, 'https://cdn.jable.test/stream/master.m3u8?sig=1');
+    return master;
+  }, {format: 'm3u8', strictQuality: true});
+  assert.equal(res.url, 'https://cdn.jable.test/stream/720/list.m3u8?sig=fresh');
+
+  const htmlLoadSource = `<script>const hls = new Hls(); hls.loadSource("https://cdn.jable.test/alt/master.m3u8");</script>`;
+  const defsLoad = extractMedia(htmlLoadSource).definitions;
+  assert.equal(defsLoad.length, 1);
+  assert.equal(defsLoad[0].videoUrl, 'https://cdn.jable.test/alt/master.m3u8');
+  assert.equal(defsLoad[0].format, 'm3u8');
+});
+
+test('profileVideoElements collects modern xHamster slug, movie, and moment links across mirrors', () => {
+  const mkLink = href => ({
+    getAttribute: name => (name === 'href' ? href : null),
+    closest: () => null,
+    parentElement: null
+  });
+  const links = [
+    mkLink('/videos/modern-slug-xhYCGtY'),
+    mkLink('/movies/99ab12/feature-film.html'),
+    mkLink('/moments/quick-clip-7'),
+    mkLink('/users/creator-name')
+  ];
+  const doc = {
+    baseURI: 'https://xhamster.desi/users/creator-name/videos',
+    querySelectorAll: () => links
+  };
+  const collected = profileVideoElements(doc, 'https://xhamster.desi/users/creator-name/videos');
+  assert.deepEqual(
+    collected.map(entry => entry.parsed.pathname),
+    ['/videos/modern-slug-xhYCGtY', '/movies/99ab12/feature-film.html', '/moments/quick-clip-7']
+  );
 });

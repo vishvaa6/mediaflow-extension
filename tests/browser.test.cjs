@@ -50,6 +50,7 @@ const server = http.createServer((req,res) => {
       const values={downloadQueueState:{tasks:[{id:'download-1',fileName:'Test download',status:'downloading',progress:20,downloadSpeed:'2.0 MB/s'}]},
         m3u8DownloadHistory:{records:[{id:'h-current',title:'Current downloaded video',fileName:'Creator/Current video.mp4',creator:'Test Creator',pageUrl:'https://www.example.test/view_video.php?viewkey=current&from=old',url:'old-signed-url',quality:'720',format:'mp4',bytes:1024,completedAt:Date.now()-10000,downloadId:77,thumbnail:origin+'/thumb.png'},
           {id:'h-profile',title:'Profile downloaded video',fileName:'Creator/Profile video.ts',pageUrl:'https://example.test/view_video.php?viewkey=0&from=profile',url:'other-signed-url',quality:'1080',format:'ts',completedAt:Date.now()-20000,thumbnail:origin+'/thumb.png'}]},
+        mediaflowVisitedVideos:{keys:['example.test:viewkey:1']},
         profileScanState:{status:'complete',profileName:'Test Creator',profileUrl:'https://example.test/model/creator/videos',pagesScanned:4,
           videos:Array.from({length:125},(_,i)=>({id:'video-'+i,url:'https://example.test/view_video.php?viewkey='+i,title:i===0?'A title " ><img id="injected" src=x>':'Test video '+i,thumbnail:origin+(i===0?'/missing.png':'/thumb.png'),thumbnails:[origin+'/thumb.png'],duration:'1:23'}))}};
       const local={onChanged:{addListener:fn=>localChanged.push(fn)},async get(keys){return Object.fromEntries((Array.isArray(keys)?keys:[keys]).map(key=>[key,structuredClone(values[key])]).filter(([,v])=>v!==undefined));},async set(patch){const changes={};for(const [key,value]of Object.entries(patch)){changes[key]={newValue:structuredClone(value)};values[key]=structuredClone(value);}for(const fn of localChanged)fn(changes);for(const fn of onChanged)fn(changes,'local');}};
@@ -59,7 +60,7 @@ const server = http.createServer((req,res) => {
         if(message.type==='download-history-remove')local.set({m3u8DownloadHistory:{records:values.m3u8DownloadHistory.records.filter(record=>record.id!==message.recordId)}});
         if(message.type==='download-history-clear')local.set({m3u8DownloadHistory:{records:[]}});
       };
-      window.chrome={i18n:{getMessage:()=>''},storage:{local,onChanged:{addListener:fn=>onChanged.push(fn)}},runtime:{id:'test',onMessage:{addListener:fn=>runtimeListeners.push(fn)},sendMessage(message,callback){sentMessages.push(message);handleHistoryMessage(message);if(message.type==='profile-batch-cancel'){local.set({downloadQueueState:{tasks:values.downloadQueueState.tasks.filter(task=>!task.batchId)}});local.set({profileBatchState:{...values.profileBatchState,status:'cancelled',cancelled:2}});}const result=message.type==='download-queue-snapshot'?{success:true,state:values.downloadQueueState}:{success:true};callback?.(result);return Promise.resolve(result);}},tabs:{query:(query,cb)=>cb([{id:1,url:'https://example.test/view_video.php?viewkey=current',title:'Example page'}]),sendMessage:(id,message,cb)=>cb(message.command==='get_video_info'?{pageTitle:'Current video',videoInfos:qualities,thumbnail:origin+'/thumb.png',thumbnails:[origin+'/thumb.png']}:{thumbnail:origin+'/thumb.png',thumbnails:[origin+'/thumb.png']})}};
+      window.chrome={i18n:{getMessage:()=>''},storage:{local,onChanged:{addListener:fn=>onChanged.push(fn)}},runtime:{id:'test',onMessage:{addListener:fn=>runtimeListeners.push(fn)},sendMessage(message,callback){sentMessages.push(message);handleHistoryMessage(message);if(message.type==='profile-batch-cancel'){local.set({downloadQueueState:{tasks:values.downloadQueueState.tasks.filter(task=>!task.batchId)}});local.set({profileBatchState:{...values.profileBatchState,status:'cancelled',cancelled:2}});}const result=message.type==='download-queue-snapshot'?{success:true,state:values.downloadQueueState}:message.type==='check-visited-videos'?{success:true,visitedKeys:values.mediaflowVisitedVideos?.keys || []}:{success:true};callback?.(result);return Promise.resolve(result);}},tabs:{query:(query,cb)=>cb([{id:1,url:'https://example.test/view_video.php?viewkey=current',title:'Example page'}]),sendMessage:(id,message,cb)=>cb(message.command==='get_video_info'?{pageTitle:'Current video',videoInfos:qualities,thumbnail:origin+'/thumb.png',thumbnails:[origin+'/thumb.png']}:{thumbnail:origin+'/thumb.png',thumbnails:[origin+'/thumb.png']})}};
       window.testStorage=local;
       window.createdBrowserTabs=[];window.browserWindowMutations=[];
       chrome.runtime.getURL=path=>origin+'/'+path;
@@ -117,6 +118,7 @@ const server = http.createServer((req,res) => {
     assert.equal(await page.locator('.qualities-list .quality-badge').count(),8,'known-site results must exclude unrelated preloaded/advertising resources');
     await page.waitForFunction(()=>document.querySelector('.current-thumbnail-img')?.naturalWidth>0);
     assert.equal(await page.locator('.video-detected-box .already-downloaded:visible').count(),1);
+    assert.equal(await page.locator('.video-detected-box .already-downloaded svg path').count(),2);
     await page.locator('[data-download-view="queue"]').click();
     assert.match(await page.locator('.task-speed-badge').innerText(),/2.0 MB\/s/);
     await page.evaluate(()=>testStorage.set({downloadQueueState:{tasks:[{id:'download-1',fileName:'Test download',status:'downloading',progress:30,downloadSpeed:4096}]}}));
@@ -145,6 +147,9 @@ const server = http.createServer((req,res) => {
     await page.locator('.profile-video-grid').evaluate(grid=>{grid.scrollTop=0;});
     await page.waitForFunction(()=>document.querySelector('#profile-library-details')?.getAttribute('aria-hidden')==='false');
     assert.equal(await page.locator('.profile-video-card .already-downloaded:visible').count(),1);
+    assert.equal(await page.locator('.profile-video-card .visited-not-downloaded:visible').count(),1);
+    assert.equal(await page.locator('.profile-video-card .visited-not-downloaded svg path').count(),1);
+    assert.equal(await page.locator('.profile-video-card .not-visited:visible').count(),0);
     assert.equal(await page.locator('.profile-video-checkbox').first().isChecked(),false);
     assert.equal(await page.locator('.profile-video-checkbox').first().isDisabled(),true);
     assert.match(await page.locator('[data-role="profile-selection-count"]').innerText(),/124 \/ 125 selected/);
@@ -211,6 +216,13 @@ const server = http.createServer((req,res) => {
     await page.locator('[data-tab="history"]').click();assert.equal(await page.locator('.history-thumbnail-img').count(),0);
     await page.locator('[data-tab="settings"]').click();await page.locator('#toggle-thumbnails').click();
     await page.waitForFunction(()=>document.querySelector('#toggle-thumbnails')?.getAttribute('aria-checked')==='true');
+    await page.locator('#toggle-history-sync').click();
+    await page.locator('#settings-history-sync-url').fill('https://demo-default-rtdb.firebaseio.com/.json');
+    await page.locator('#settings-history-sync-url').dispatchEvent('change');
+    await page.waitForFunction(()=>document.querySelector('.setting-sync-status')?.textContent.includes('Firebase directly'));
+    assert.equal(await page.evaluate(async()=>(await testStorage.get('download-settings'))['download-settings'].historySyncUrl),'https://demo-default-rtdb.firebaseio.com');
+    await page.locator('#toggle-history-sync').click();
+    await page.waitForFunction(()=>document.querySelector('#toggle-history-sync')?.getAttribute('aria-checked')==='false');
     await page.locator('[data-tab="video"]').click();await page.waitForFunction(()=>document.querySelector('.current-thumbnail-img')?.naturalWidth>0);
     await page.screenshot({path:path.join(root,'test-results/single-video-popup.png'),fullPage:true});
     await page.evaluate(()=>testStorage.set({profileBatchState:{id:'test-batch',profileKey:'example.test/model/creator',status:'running',enqueued:2,failed:0,processed:2,total:3,currentTitle:'Pending'},downloadQueueState:{tasks:[{id:'unrelated',status:'queued',fileName:'Single video'},{id:'batch-active',status:'downloading',fileName:'Batch one',batchId:'test-batch',batchProfileKey:'example.test/model/creator'},{id:'batch-queued',status:'queued',fileName:'Batch two',batchId:'test-batch',batchProfileKey:'example.test/model/creator'}]}}));
@@ -225,6 +237,8 @@ const server = http.createServer((req,res) => {
     await page.waitForFunction(()=>document.querySelectorAll('.history-record').length===0);
     await page.locator('[data-tab="video"]').click();
     assert.equal(await page.locator('.video-detected-box .already-downloaded:visible').count(),0);
+    assert.equal(await page.locator('.video-detected-box .visited-not-downloaded:visible').count(),0);
+    assert.equal(await page.locator('.video-detected-box .not-visited:visible').count(),0);
     await page.locator('[data-tab="history"]').click();
     await page.locator('#btn-clear-history').click();
     await page.waitForFunction(()=>document.querySelector('[data-role="history-count"]')?.textContent==='0');

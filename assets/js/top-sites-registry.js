@@ -24,7 +24,8 @@ const EXTRA_PLAYER_HOSTS = new Set([
   '123av.com',
   'rou.video',
   'tangxinvlog.app',
-  'huangguoai.com'
+  'huangguoai.com',
+  'jable.tv'
 ]);
 const KNOWN_PLAYER_HOSTS = new Set([...TOP_VIDEO_SITE_SET, ...EXTRA_PLAYER_HOSTS]);
 
@@ -78,7 +79,7 @@ function matchKnownBaseHost(candidate) {
   if (/^pornhub\.(?:com|org)$|^pornhubpremium\.com$/.test(candidate)) return 'pornhub.com';
   if (/^(?:xvideos\.com|xvv1deos\.com)$/.test(candidate)) return 'xvideos.com';
   if (/^xnxx\.(?:com|es)$/.test(candidate)) return 'xnxx.com';
-  if (/^xhamster\d*\.(?:com|desi)$/.test(candidate)) return 'xhamster.com';
+  if (/^(?:xhamster\d*\.(?:com|desi|one|gg)|xhms\.pro|xhday\.com|xhvid\.com|xhopen\.com|xhofficial\.com|xhaccess\.com|xhbranch\.com|xhchannel\.com)$/.test(candidate)) return 'xhamster.com';
   if (/^txxx\.(?:com|tube)$/.test(candidate)) return 'txxx.com';
   if (candidate === '91porn.com' || candidate.endsWith('.91porn.com')) return '91porn.com';
   return '';
@@ -134,7 +135,7 @@ export function isListingOrNonWatchPath(pathname) {
 }
 
 const SITE_WATCH_PATTERNS = {
-  'pornhub.com': (path, url) => /^\/view_video\.php$/i.test(path) && Boolean(url.searchParams.get('viewkey')),
+  'pornhub.com': (path, url) => (/^\/view_video\.php$/i.test(path) && Boolean(url.searchParams.get('viewkey'))) || /^\/(?:shorties|embed)\/[a-z0-9_-]+\/?$/i.test(path),
   '91porn.com': (_path, url) => /^\/view_video(?:_hd)?\.php$/i.test(url.pathname) && Boolean(url.searchParams.get('viewkey')),
   'xvideos.com': path => /^\/(?:video\.[a-z0-9_-]+|video\d+)(?:\/|$)/i.test(path),
   'xnxx.com': path => /^\/(?:video-[a-z0-9_-]+|video\.[a-z0-9_-]+|video\d+)(?:\/|$)/i.test(path),
@@ -149,7 +150,8 @@ const SITE_WATCH_PATTERNS = {
   'mydaddy.cc': path => /^\/video\/[a-z0-9_-]+\/?$/i.test(path),
   'tnaflix.com': path => /^\/(?:[^/]+\/[^/]+\/video\d+|video\d+(?:\/[^/]+)?|watch\/[^/]+)\/?$/i.test(path),
   'youjizz.com': path => /^\/videos\/(?:[^/]+\.html|[a-z0-9_-]+-\d+)\/?$/i.test(path),
-  'xhamster.com': path => /^\/videos\/[^/]+\/?$/i.test(path),
+  'xhamster.com': path => /^\/(?:videos\/[^/]+|movies\/[a-z0-9]+\/[^/]*\.html|moments\/[^/]+)\/?$/i.test(path),
+  'jable.tv': path => /^(?:\/s\d+)?\/videos\/[a-z0-9_-]+\/?$/i.test(path),
   'txxx.com': path => /^\/videos?\/\d+(?:\/[^/]+)?\/?$/i.test(path),
   '123av.com': path => /^\/(?:dm\d+\/)?v\/[^/]+\/?$/i.test(path),
   'rou.video': path => /^\/v\/[^/]+\/?$/i.test(path),

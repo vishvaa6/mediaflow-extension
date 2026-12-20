@@ -16,6 +16,8 @@ import {
   installGenericPlayerDetection,
   isThumbnailPreviewVideo
 } from '../assets/js/generic-player-detection.js';
+import {createPlayerDownloadButtons} from '../assets/js/player-download-button.js';
+import {installMediaDetection} from '../assets/js/media-detection.js';
 
 const MASTER_M3U8 = [
   '#EXTM3U',
@@ -900,6 +902,164 @@ test('Layer D: all 70 sites produce resolvable watch-page player entries and exc
 
       const listingEntries = collectGenericPlayers(doc, listingUrl, {view});
       assert.equal(listingEntries.length, 0, `${domain} listing page hover-previews must yield 0 entries`);
+    }
+  }
+});
+
+test('Layer E: Glass Pill awaits pending master .m3u8 expansion on one-click Download and installMediaDetection expands network masters', async () => {
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    location: globalThis.location,
+    getComputedStyle: globalThis.getComputedStyle,
+    matchMedia: globalThis.matchMedia,
+    MutationObserver: globalThis.MutationObserver,
+    PerformanceObserver: globalThis.PerformanceObserver,
+    performance: globalThis.performance,
+    requestAnimationFrame: globalThis.requestAnimationFrame,
+    cancelAnimationFrame: globalThis.cancelAnimationFrame,
+    chrome: globalThis.chrome
+  };
+
+  try {
+    // 1. One-click Glass Pill awaits in-flight master expansion rather than enqueuing 240p startup variant
+    const watchUrl = 'https://www.xhamster.desi/videos/one-click-hls-xhYCGtY';
+    const masterUrl = 'https://cdn.xh.test/key=abc/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8';
+    const child240Url = 'https://cdn.xh.test/240p/chunklist.m3u8';
+    const {doc, view} = createMockDom(watchUrl);
+    const wrap = createMockElement('div', doc, {id: 'player-wrap'});
+    const videoEl = createMockElement('video', doc, {
+      attrs: {src: `blob:${watchUrl}`},
+      rect: {left: 0, top: 0, right: 640, bottom: 360, width: 640, height: 360}
+    });
+    wrap.append(videoEl);
+    doc.body.append(wrap);
+
+    let releaseMaster;
+    const masterGate = new Promise(resolve => { releaseMaster = resolve; });
+    const enqueued = [];
+    let rafQueue = [];
+
+    globalThis.window = view;
+    globalThis.document = doc;
+    globalThis.location = view.location;
+    globalThis.getComputedStyle = view.getComputedStyle;
+    globalThis.matchMedia = () => ({matches: true});
+    globalThis.MutationObserver = class { observe() {} disconnect() {} };
+    globalThis.requestAnimationFrame = fn => { rafQueue.push(fn); return rafQueue.length; };
+    globalThis.cancelAnimationFrame = () => {};
+    globalThis.chrome = {
+      storage: {local: {get: async () => ({})}, onChanged: {addListener() {}}},
+      runtime: {
+        id: 'layer-e-test',
+        onMessage: {addListener() {}},
+        sendMessage: async message => {
+          if (message.type === 'ext-fetch-text' && message.url === masterUrl) {
+            await masterGate;
+            return {
+              ok: true,
+              text: '#EXTM3U\n#EXT-X-STREAM-INF:BANDWIDTH=300000,RESOLUTION=426x240\n240p.h264.mp4.m3u8\n#EXT-X-STREAM-INF:BANDWIDTH=3500000,RESOLUTION=1920x1080\n1080p.h264.mp4.m3u8'
+            };
+          }
+          if (message.type === 'download-queue-enqueue') {
+            enqueued.push(message);
+            return {success: true};
+          }
+          return {success: true};
+        }
+      }
+    };
+
+    const entry = {
+      element: videoEl,
+      host: wrap,
+      pageUrl: watchUrl,
+      sourceKey: watchUrl,
+      watchPage: true,
+      title: 'One-click master expand',
+      variants: [
+        {videoUrl: child240Url, format: 'm3u8', quality: 240, pageUrl: watchUrl, title: 'One-click master expand'},
+        {videoUrl: masterUrl, format: 'm3u8', quality: 'Auto', pageUrl: watchUrl, title: 'One-click master expand'}
+      ]
+    };
+
+    const buttons = createPlayerDownloadButtons({
+      variants: e => e.variants,
+      visiblePlayers: () => [entry]
+    });
+    buttons.sync([entry]);
+
+    const pill = doc.querySelector('.mediaflow-download-pill');
+    assert.ok(pill);
+    // Click one-click Download immediately while master expansion is still pending!
+    pill.querySelector('.mediaflow-download').dispatch('click');
+    await flushAsync(2);
+    assert.equal(enqueued.length, 0, 'download must wait for pending master expansion');
+
+    releaseMaster();
+    await flushAsync(10);
+    assert.equal(enqueued.length, 1);
+    assert.equal(enqueued[0].url, 'https://cdn.xh.test/key=abc/multi=256x144:144p:,1920x1080:1080p:/1080p.h264.mp4.m3u8');
+    assert.equal(enqueued[0].quality, '1080');
+
+    // 2. installMediaDetection resolves network snapshot master .m3u8 and filters covered child URL
+    const siteUrl = 'https://generic-hls.test/watch/42';
+    const {doc: doc2, view: view2} = createMockDom(siteUrl);
+    doc2.readyState = 'complete';
+    doc2.body.append(createMockElement('video', doc2, {attrs: {src: 'blob:unusable'}}));
+    const reports = [];
+    const master2 = 'https://cdn.gen.test/hls/master.m3u8';
+    const child2 = 'https://cdn.gen.test/hls/720/variant.m3u8';
+    globalThis.window = view2;
+    globalThis.document = doc2;
+    globalThis.location = view2.location;
+    globalThis.performance = {getEntriesByType: () => []};
+    globalThis.PerformanceObserver = undefined;
+    globalThis.chrome = {
+      storage: {local: {get: async () => ({})}, onChanged: {addListener() {}}},
+      runtime: {
+        id: 'layer-e-detect',
+        onMessage: {addListener() {}},
+        sendMessage: async msg => {
+          if (msg.type === 'media-detection-snapshot') {
+            return {
+              pageUrl: siteUrl,
+              videoInfos: [
+                {videoUrl: child2, format: 'm3u8', quality: 720},
+                {videoUrl: master2, format: 'm3u8', quality: 'Auto'}
+              ]
+            };
+          }
+          if (msg.type === 'ext-fetch-text' && msg.url === master2) {
+            return {ok: true, text: MASTER_M3U8};
+          }
+          if (msg.type === 'media-detection-report') {
+            reports.push(msg);
+          }
+          return {success: true};
+        }
+      }
+    };
+
+    installMediaDetection();
+    const deadline = Date.now() + 2000;
+    while (
+      Date.now() < deadline &&
+      !reports.some(r => r.videoInfos?.some(v => v.videoUrl === 'https://cdn.gen.test/hls/1080/variant.m3u8'))
+    ) {
+      await new Promise(resolve => setTimeout(resolve, 25));
+    }
+    const latestReport = reports.at(-1);
+    assert.ok(latestReport, 'installMediaDetection emitted report');
+    const reportedUrls = latestReport.videoInfos.map(v => [v.videoUrl, v.quality]);
+    assert.deepEqual(reportedUrls, [
+      ['https://cdn.gen.test/hls/1080/variant.m3u8', 1080],
+      ['https://cdn.gen.test/hls/720/variant.m3u8', 720]
+    ]);
+  } finally {
+    for (const [key, val] of Object.entries(prevGlobals)) {
+      if (val === undefined) delete globalThis[key];
+      else globalThis[key] = val;
     }
   }
 });

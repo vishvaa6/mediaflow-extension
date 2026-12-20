@@ -589,3 +589,188 @@ test('installQueueManager wires network stream observer on a single onMessage li
     globalThis.chrome = prevChrome;
   }
 });
+
+test('classifyNetworkStream accepts /api/hls, /playlist/vid/, application/mpegurl, and /chunk-1080p.m3u8', () => {
+  assert.equal(
+    classifyNetworkStream({url: 'https://rou.video/api/hls/abc123', type: 'xmlhttprequest', statusCode: 200, responseHeaders: []})?.format,
+    'm3u8'
+  );
+  assert.equal(
+    classifyNetworkStream({url: 'https://dms.licdn.com/playlist/vid/v2/D4E05AQ/mp4-720p', type: 'xmlhttprequest', statusCode: 200, responseHeaders: [{name: 'Content-Type', value: 'application/mpegurl'}]})?.format,
+    'm3u8'
+  );
+  assert.equal(
+    classifyNetworkStream({url: 'https://cdn.test/hls/chunk-1080p.m3u8?token=1', type: 'xmlhttprequest', statusCode: 200, responseHeaders: []})?.format,
+    'm3u8'
+  );
+});
+
+test('media-discovery persists and hydrates captured network streams via chrome.storage.session', async () => {
+  const prevChrome = globalThis.chrome;
+  const store = {};
+  globalThis.chrome = {
+    storage: {
+      session: {
+        get: async key => ({[key]: store[key]}),
+        set: async obj => { Object.assign(store, obj); }
+      }
+    }
+  };
+  try {
+    const first = createMediaDiscovery();
+    await first.ready();
+    first.reportNetworkStream({
+      tabId: 42,
+      frameId: 0,
+      pageUrl: 'https://site.test/video/42',
+      stream: {videoUrl: 'https://cdn.test/42/master.m3u8', format: 'm3u8', quality: 1080}
+    });
+    await new Promise(resolve => setTimeout(resolve, 200));
+
+    const second = createMediaDiscovery();
+    await second.ready();
+    const restored = second.snapshot(42, 'https://site.test/video/42');
+    assert.equal(restored.length, 1);
+    assert.equal(restored[0].videoUrl, 'https://cdn.test/42/master.m3u8');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('classifyNetworkStream labels multi-res/_tpl_/.urlset/ masters Auto, accepts matrix .m3u8, and filters fMP4 segments', () => {
+  assert.deepEqual(
+    classifyNetworkStream({url: 'https://cdn.xh.test/key=abc/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8'}),
+    {videoUrl: 'https://cdn.xh.test/key=abc/multi=256x144:144p:,1920x1080:1080p:/_TPL_.h264.mp4.m3u8', format: 'm3u8', quality: 'Auto'}
+  );
+  assert.deepEqual(
+    classifyNetworkStream({url: 'https://cdn.test/v/,240P_400K,1080P_4000K,.mp4.urlset/master.m3u8'}),
+    {videoUrl: 'https://cdn.test/v/,240P_400K,1080P_4000K,.mp4.urlset/master.m3u8', format: 'm3u8', quality: 'Auto'}
+  );
+  // Single-resolution /720p/master.m3u8 retains 720
+  assert.deepEqual(
+    classifyNetworkStream({url: 'https://cdn.test/720p/master.m3u8'}),
+    {videoUrl: 'https://cdn.test/720p/master.m3u8', format: 'm3u8', quality: 720}
+  );
+  // Matrix params on .m3u8 accepted
+  assert.deepEqual(
+    classifyNetworkStream({url: 'https://cdn.test/stream/master.m3u8;token=abc'}),
+    {videoUrl: 'https://cdn.test/stream/master.m3u8;token=abc', format: 'm3u8', quality: 'Auto'}
+  );
+
+  // fMP4 segments (> 512 KiB) excluded while chunked .m3u8 playlists remain accepted
+  for (const segUrl of [
+    'https://cdn.test/hls/segment-1.mp4',
+    'https://cdn.test/hls/seg_001.mp4',
+    'https://cdn.test/hls/init-v1.mp4',
+    'https://cdn.test/hls/init.mp4'
+  ]) {
+    assert.equal(
+      classifyNetworkStream({url: segUrl, contentType: 'video/mp4', contentLength: 2_000_000}),
+      null,
+      `fMP4 segment must be excluded: ${segUrl}`
+    );
+  }
+});
+
+test('media-discovery preserves captured streams across #hash-only URL changes', () => {
+  const discovery = createMediaDiscovery();
+  discovery.reportNetworkStream({
+    tabId: 88,
+    frameId: 0,
+    pageUrl: 'https://site.test/watch/88',
+    stream: {videoUrl: 'https://cdn.test/88/master.m3u8', format: 'm3u8', quality: 'Auto'}
+  });
+  assert.equal(discovery.snapshot(88, 'https://site.test/watch/88#t=45').length, 1);
+  discovery.report({videoInfos: []}, {tab: {id: 88, url: 'https://site.test/watch/88#t=90'}, url: 'https://site.test/watch/88#t=90'});
+  assert.equal(discovery.snapshot(88, 'https://site.test/watch/88').length, 1);
+  discovery.remove(88);
+});
+
+test('installNetworkStreamObserver attaches totalBytes from Content-Range / Content-Length and media-discovery preserves it without changing classifyNetworkStream', async () => {
+  // classifyNetworkStream must keep its exact {videoUrl, format, quality} return shape.
+  assert.deepEqual(
+    classifyNetworkStream({url: 'https://cdn.test/movie.mp4', contentType: 'video/mp4', contentLength: 10485760}),
+    {videoUrl: 'https://cdn.test/movie.mp4', format: 'mp4', quality: 'Auto'}
+  );
+
+  const prevChrome = globalThis.chrome;
+  const webRequest = createWebRequestMock();
+  const discovery = createMediaDiscovery();
+  globalThis.chrome = {
+    webRequest,
+    tabs: {get: async id => (id === 33 ? {id: 33, url: 'https://site.test/watch/33'} : null)}
+  };
+
+  try {
+    const observer = installNetworkStreamObserver({discovery, notify() {}});
+    // 206 Partial Content with Content-Range total takes precedence over chunk Content-Length.
+    webRequest.onHeadersReceived.emit({
+      requestId: 'sz-1',
+      tabId: 33,
+      frameId: 0,
+      statusCode: 206,
+      type: 'media',
+      url: 'https://cdn.test/clip_1080p.mp4',
+      responseHeaders: [
+        {name: 'Content-Type', value: 'video/mp4'},
+        {name: 'Content-Length', value: '65536'},
+        {name: 'Content-Range', value: 'bytes 0-65535/15728640'}
+      ]
+    });
+    // 200 OK with Content-Length.
+    webRequest.onHeadersReceived.emit({
+      requestId: 'sz-2',
+      tabId: 33,
+      frameId: 0,
+      statusCode: 200,
+      type: 'media',
+      url: 'https://cdn.test/clip_720p.mp4',
+      responseHeaders: [
+        {name: 'Content-Type', value: 'video/mp4'},
+        {name: 'Content-Length', value: '8388608'}
+      ]
+    });
+    // HLS playlist must NOT attach playlist Content-Length as totalBytes.
+    webRequest.onHeadersReceived.emit({
+      requestId: 'sz-3',
+      tabId: 33,
+      frameId: 0,
+      statusCode: 200,
+      type: 'xmlhttprequest',
+      url: 'https://cdn.test/master.m3u8',
+      responseHeaders: [
+        {name: 'Content-Type', value: 'application/vnd.apple.mpegurl'},
+        {name: 'Content-Length', value: '1234'}
+      ]
+    });
+    await flushMicrotasks();
+
+    const snap = discovery.snapshot(33, 'https://site.test/watch/33');
+    const mp41080 = snap.find(v => v.videoUrl === 'https://cdn.test/clip_1080p.mp4');
+    const mp4720 = snap.find(v => v.videoUrl === 'https://cdn.test/clip_720p.mp4');
+    const hls = snap.find(v => v.videoUrl === 'https://cdn.test/master.m3u8');
+
+    assert.equal(mp41080?.totalBytes, 15728640);
+    assert.equal(mp4720?.totalBytes, 8388608);
+    assert.equal(hls?.totalBytes, undefined);
+
+    // Duplicate network report without totalBytes retains existing totalBytes and returns false.
+    assert.equal(discovery.reportNetworkStream({
+      tabId: 33,
+      frameId: 0,
+      pageUrl: 'https://site.test/watch/33',
+      stream: {videoUrl: 'https://cdn.test/clip_720p.mp4', format: 'mp4', quality: 720}
+    }), false);
+    assert.equal(discovery.snapshot(33, 'https://site.test/watch/33').find(v => v.videoUrl === 'https://cdn.test/clip_720p.mp4')?.totalBytes, 8388608);
+
+    // DOM report merging with network stream preserves totalBytes.
+    discovery.report({
+      videoInfos: [{videoUrl: 'https://cdn.test/clip_1080p.mp4', format: 'mp4', quality: 1080}]
+    }, {tab: {id: 33, url: 'https://site.test/watch/33'}, url: 'https://site.test/watch/33', frameId: 0});
+    assert.equal(discovery.snapshot(33, 'https://site.test/watch/33').find(v => v.videoUrl === 'https://cdn.test/clip_1080p.mp4')?.totalBytes, 15728640);
+
+    observer.uninstall();
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});

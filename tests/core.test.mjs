@@ -546,7 +546,7 @@ test('history preserves legacy records and detailed completions; thumbnail prefe
   const records=(await history.get()).records;
   assert.equal(records.length,2);assert.equal(records[1].id,'legacy');assert.equal(records[0].downloadId,42);assert.equal(records[0].title,'New video');assert.equal(records[0].bytes,100);assert.equal(records[0].batchId,'saved-batch');
   for(let i=0;i<51;i++)await history.addRecord('Video '+i,'stream'+i,'https://example.test/watch?id='+i);
-  assert.equal((await history.get()).records.length,53,'history must not silently discard downloads after 50 records');
+  assert.equal((await history.get()).records.length,52,'history must deduplicate identical videoKey and retain all distinct downloads beyond 50 records');
   await settings.setShowThumbnails(false);assert.equal((await settings.get()).showThumbnails,false);
   await settings.setShowThumbnails(true);assert.equal((await settings.get()).showThumbnails,true);
 });
@@ -697,4 +697,445 @@ test('shared webpage range mutations serialize and the background batches only t
     const other=await command({type:'profile-batch-selected',profileUrl:'https://example.test/model/other/videos'});
     assert.equal(other.success,false);
   }finally{globalThis.fetch=originalFetch;}
+});
+
+test('DirectDownloader avoids duplicate "Cached data was kept" and double punctuation on refresh failure', async () => {
+  const storage = memoryStorage();
+  storage.files.set('file', [1, 2]);
+  let attempts = 0;
+  let error = '';
+  const downloader = new DirectDownloader({
+    storage,
+    saveFile: async () => assert.fail('Should not save on 403 refresh failure'),
+    resolveSource: async () => {
+      throw Error('Source expired. Cached data was kept.');
+    },
+    fetcher: async () => {
+      attempts++;
+      return new Response('Forbidden', {status: 403});
+    }
+  });
+  await downloader.start({
+    url: 'https://example.test/expired.mp4',
+    opfsFileName: 'file',
+    fileName: 'file',
+    format: 'mp4',
+    resumeFromByte: 2,
+    onError: message => { error = message; }
+  });
+  assert.equal(attempts, 1);
+  assert.equal((error.match(/cached data was kept/gi) || []).length, 1, error);
+  assert.doesNotMatch(error, /\.\./, error);
+});
+
+test('Popup/Overlay state & events support unblessed chrome.tabs === undefined messaging, open-extension-tab, and bounded master .m3u8 expansion', async () => {
+  const prevChrome = globalThis.chrome;
+  const prevWindow = globalThis.window;
+  const prevDocument = globalThis.document;
+
+  const sentMessages = [];
+  const postedToParent = [];
+  const masterPlaylist = [
+    '#EXTM3U',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1200000,RESOLUTION=1280x720',
+    '720/index.m3u8',
+    '#EXT-X-STREAM-INF:BANDWIDTH=2800000,RESOLUTION=1920x1080',
+    '1080/index.m3u8'
+  ].join('\n');
+
+  globalThis.chrome = {
+    runtime: {
+      id: 'popup-unit',
+      sendMessage: (msg, cb) => {
+        sentMessages.push(msg);
+        let res = {success: true};
+        if (msg.type === 'mf-tab-get') res = {success: true, tab: {id: msg.tabId, url: 'https://video.test/watch'}};
+        else if (msg.type === 'mf-tab-send') res = {success: true, result: {videoInfos: [{videoUrl: 'https://cdn.test/v.mp4', format: 'mp4', quality: 720}]}};
+        else if (msg.type === 'ext-fetch-text') {
+          res = msg.url === 'https://cdn.test/master.m3u8'
+            ? {ok: true, text: masterPlaylist}
+            : {ok: false, error: 'HTTP 404'};
+        }
+        cb?.(res);
+        return Promise.resolve(res);
+      }
+    },
+    storage: {
+      local: {
+        get: async () => ({}),
+        set: async () => {},
+        onChanged: {addListener() {}}
+      },
+      onChanged: {addListener() {}}
+    }
+  };
+  globalThis.window = {
+    parent: {postMessage: (msg, target) => postedToParent.push({msg, target})}
+  };
+  globalThis.document = {
+    documentElement: {dataset: {surface: 'overlay'}},
+    querySelectorAll: () => [],
+    querySelector: () => null
+  };
+
+  try {
+    const {state, getTabById, sendTabMessage, mergeDetectedVideos, setRenderHandler} = await import('../src/pages/popup/state.js');
+    const {bindEvents} = await import('../src/pages/popup/events.js');
+
+    let renders = 0;
+    setRenderHandler(() => { renders++; });
+
+    // Unblessed iframe helpers (chrome.tabs is undefined)
+    const tab = await getTabById(42);
+    assert.equal(tab.url, 'https://video.test/watch');
+    const tabReply = await sendTabMessage(42, {command: 'get_video_info'});
+    assert.equal(tabReply.videoInfos[0].videoUrl, 'https://cdn.test/v.mp4');
+    assert.equal(sentMessages.some(m => m.type === 'mf-tab-get' && m.tabId === 42), true);
+    assert.equal(sentMessages.some(m => m.type === 'mf-tab-send' && m.tabId === 42 && m.payload.command === 'get_video_info'), true);
+
+    // Master .m3u8 expansion replaces expanded master while preserving failed master
+    state.activeBrowserTabId = 42;
+    state.activePageUrl = 'https://video.test/watch';
+    state.activeTab = 'video';
+    state.detectedVideos = [];
+    state.hasSiteDetection = false;
+    mergeDetectedVideos([
+      {videoUrl: 'https://cdn.test/master.m3u8', format: 'm3u8', quality: 'Auto', pageUrl: 'https://video.test/watch'},
+      {videoUrl: 'https://cdn.test/broken-master.m3u8', format: 'm3u8', quality: 'Auto', pageUrl: 'https://video.test/watch'}
+    ], true, false);
+    await until(() => state.detectedVideos.some(v => v.videoUrl === 'https://cdn.test/1080/index.m3u8'));
+    assert.deepEqual(
+      state.detectedVideos.map(v => [v.videoUrl, v.quality]),
+      [
+        ['https://cdn.test/720/index.m3u8', 720],
+        ['https://cdn.test/1080/index.m3u8', 1080],
+        ['https://cdn.test/broken-master.m3u8', 'Auto']
+      ]
+    );
+    assert.ok(renders >= 1);
+
+    // #btn-open-browser-tab inside unblessed overlay sends open-extension-tab + closes overlay
+    const listeners = new Map();
+    const fakeApp = {
+      querySelectorAll: () => [],
+      querySelector: () => ({
+        addEventListener() {},
+        scrollTop: 0
+      }),
+      addEventListener: (type, fn) => listeners.set(type, fn)
+    };
+    bindEvents(fakeApp);
+    const openBtn = {closest: sel => (sel === '#btn-open-browser-tab' ? openBtn : null)};
+    await listeners.get('click')({target: openBtn});
+    assert.equal(sentMessages.some(m => m.type === 'open-extension-tab' && m.sourceTabId === 42), true);
+    assert.deepEqual(postedToParent, [{msg: {type: 'mediaflow-overlay-close'}, target: '*'}]);
+  } finally {
+    if (prevChrome === undefined) delete globalThis.chrome;
+    else globalThis.chrome = prevChrome;
+    if (prevWindow === undefined) delete globalThis.window;
+    else globalThis.window = prevWindow;
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
+});
+
+test('storage exports visitedStorage, historySyncStateStorage, setAutoResumePaused, and validates historySyncConfig', async () => {
+  globalThis.chrome = mock = chromeMock();
+  const {
+    visitedStorage,
+    historySyncStateStorage,
+    settingsStorage,
+    validateHistorySyncUrl
+  } = await import('../assets/js/storage.js');
+
+  const initialSettings = await settingsStorage.get();
+  assert.equal(initialSettings.autoResumePaused, false);
+  assert.equal(initialSettings.historySyncEnabled, false);
+  assert.equal(initialSettings.historySyncUrl, '');
+  assert.equal(initialSettings.historySyncToken, '');
+
+  assert.equal(await settingsStorage.setAutoResumePaused(true), true);
+  assert.equal((await settingsStorage.get()).autoResumePaused, true);
+  assert.equal(await settingsStorage.setAutoResumePaused(false), false);
+
+  assert.equal(validateHistorySyncUrl('http://127.0.0.1:4789/'), 'http://127.0.0.1:4789');
+  assert.equal(validateHistorySyncUrl('https://demo-default-rtdb.firebaseio.com/.json'), 'https://demo-default-rtdb.firebaseio.com');
+  assert.equal(validateHistorySyncUrl(''), '');
+  assert.throws(() => validateHistorySyncUrl('mongodb+srv://cluster/db'), /server\/history-server\.mjs/);
+
+  const savedSync = await settingsStorage.setHistorySyncConfig({
+    enabled: true,
+    url: 'https://sync.example.com/path/',
+    token: 'tok-1'
+  });
+  assert.deepEqual(savedSync, {
+    historySyncEnabled: true,
+    historySyncUrl: 'https://sync.example.com/path',
+    historySyncToken: 'tok-1'
+  });
+
+  await visitedStorage.set({keys: ['pornhub:viewkey:v1']});
+  assert.deepEqual((await visitedStorage.get()).keys, ['pornhub:viewkey:v1']);
+
+  const syncState = await historySyncStateStorage.get();
+  assert.deepEqual(syncState, {
+    lastSyncedAt: 0,
+    lastError: '',
+    backend: '',
+    lastPulledCount: 0,
+    lastPushedCount: 0,
+    dedupedCount: 0,
+    nextSyncAt: 0,
+    pendingUpserts: [],
+    pendingDeletes: [],
+    pendingClearAt: 0
+  });
+});
+
+test('visited-index warms from history, matches canonical mirrors, caps LRU size, and falls back to getVisits', async () => {
+  globalThis.chrome = mock = chromeMock();
+  const {visitedStorage} = await import('../assets/js/storage.js');
+  const {createVisitedIndex} = await import('../assets/js/visited-index.js');
+
+  await visitedStorage.set({keys: []});
+  const messages = [];
+  let now = 1000;
+  const searchCalls = [];
+  const visitCalls = [];
+
+  const historyApi = {
+    onVisited: event(),
+    async search(query) {
+      searchCalls.push(query);
+      return [
+        {url: 'https://xhamster42.desi/videos/mirror-clip-998877'},
+        {url: 'https://news.example.com/not-a-video'}
+      ];
+    },
+    async getVisits({url}) {
+      visitCalls.push(url);
+      if (url.includes('viewkey=visited_older')) return [{visitId: '1', visitTime: 500}];
+      return [];
+    }
+  };
+  const tabsApi = {onUpdated: event()};
+  const runtimeApi = {sendMessage: async msg => { messages.push(msg); return {ok: true}; }};
+
+  const index = createVisitedIndex({
+    visitedStorage,
+    historyApi,
+    tabsApi,
+    runtimeApi,
+    maxKeys: 3,
+    warmThrottleMs: 10_000,
+    now: () => now
+  });
+  index.attachListeners();
+
+  // warmVisitedIndex indexes recognized video pages and throttles repeat calls.
+  await index.warmVisitedIndex();
+  await index.warmVisitedIndex();
+  assert.equal(searchCalls.length, 1);
+
+  // Mirror domain check matches xhamster42.desi against xhamster.com.
+  const mirrorCheck = await index.checkVisitedVideos([
+    'https://xhamster.com/videos/mirror-clip-998877',
+    'https://www.pornhub.com/view_video.php?viewkey=visited_older',
+    'https://www.pornhub.com/view_video.php?viewkey=never_visited'
+  ]);
+  assert.deepEqual(mirrorCheck.visitedKeys.sort(), [
+    'pornhub:viewkey:visited_older',
+    'xhamster/videos/mirror-clip-998877'
+  ]);
+  assert.equal(visitCalls.length, 2);
+
+  // recordVisitedUrl broadcasts new keys and ignores non-video URLs.
+  assert.equal(await index.recordVisitedUrl('https://example.test/about'), '');
+  const recordedKey = await index.recordVisitedUrl('https://www.pornhub.com/view_video.php?viewkey=fresh1');
+  assert.equal(recordedKey, 'pornhub:viewkey:fresh1');
+  assert.ok(messages.some(m => m.type === 'mediaflow-visited-updated' && m.keys.includes('pornhub:viewkey:fresh1')));
+
+  // LRU maxKeys=3 evicts oldest key when 4th key is added.
+  await index.recordVisitedUrl('https://www.pornhub.com/view_video.php?viewkey=fresh2');
+  assert.equal(index.size(), 3);
+  assert.equal(index.hasKey('xhamster/videos/mirror-clip-998877'), false);
+  assert.deepEqual((await visitedStorage.get()).keys.length, 3);
+});
+
+test('eta.js formats durations, resolves byte info, estimates task ETAs, and summarizes parallel queue metrics', async () => {
+  const {
+    formatDuration,
+    taskBytesInfo,
+    estimateTaskEta,
+    summarizeQueueMetrics
+  } = await import('../assets/js/eta.js');
+
+  // formatDuration edge cases
+  assert.equal(formatDuration(0), '');
+  assert.equal(formatDuration(-5), '');
+  assert.equal(formatDuration(0.4), '< 1s');
+  assert.equal(formatDuration(42), '42s');
+  assert.equal(formatDuration(125), '2m 05s');
+  assert.equal(formatDuration(3661), '1h 01m');
+  assert.equal(formatDuration(90000), '1d 1h');
+  assert.equal(formatDuration(NaN), '');
+  assert.equal(formatDuration(Infinity), '');
+  assert.equal(formatDuration(100 * 86400), '');
+
+  // taskBytesInfo: exact direct, HLS estimated, clamping, outputBytes locking, legacy segment fallback
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 500, totalBytes: 2000, totalBytesEstimated: false}),
+    {downloadedBytes: 500, totalBytes: 2000, estimated: false, remainingBytes: 1500}
+  );
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 500, totalBytes: 2000, totalBytesEstimated: true}),
+    {downloadedBytes: 500, totalBytes: 2000, estimated: true, remainingBytes: 1500}
+  );
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 2500, totalBytes: 2000, totalBytesEstimated: false}),
+    {downloadedBytes: 2000, totalBytes: 2000, estimated: false, remainingBytes: 0}
+  );
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 1800, totalBytes: 2000, totalBytesEstimated: true, outputBytes: 1950, outputReady: true}),
+    {downloadedBytes: 1950, totalBytes: 1950, estimated: false, remainingBytes: 0}
+  );
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 1000, format: 'm3u8', finishNum: 2, targetSegment: 10}),
+    {downloadedBytes: 1000, totalBytes: 5000, estimated: true, remainingBytes: 4000}
+  );
+
+  // estimateTaskEta
+  const activeEta = estimateTaskEta({status: 'downloading', fetchedBytes: 1000, totalBytes: 5000, downloadSpeed: 1000});
+  assert.deepEqual(activeEta, {seconds: 4, estimated: false, basedOnQueueSpeed: false});
+  const queuedEta = estimateTaskEta({status: 'queued', totalBytes: 6000}, {fallbackSpeed: 1500});
+  assert.deepEqual(queuedEta, {seconds: 4, estimated: true, basedOnQueueSpeed: true});
+  const pausedEta = estimateTaskEta({status: 'paused', cachedBytes: 1000, totalBytes: 5000}, {fallbackSpeed: 1000});
+  assert.deepEqual(pausedEta, {seconds: 4, estimated: true, basedOnQueueSpeed: true});
+  assert.equal(estimateTaskEta({status: 'downloading', fetchedBytes: 1000, totalBytes: 5000, downloadSpeed: 0}), null);
+  assert.equal(estimateTaskEta({status: 'error', totalBytes: 5000}, {fallbackSpeed: 1000}), null);
+  assert.equal(estimateTaskEta({status: 'retrying', totalBytes: 5000, downloadSpeed: 1000}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', phase: 'saving', totalBytes: 5000, downloadSpeed: 1000}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', phase: 'converting', totalBytes: 5000, downloadSpeed: 1000}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', isFileDownloading: true, totalBytes: 5000, downloadSpeed: 1000}), null);
+
+  // summarizeQueueMetrics: parallel max(slowestActive, totalRemaining / aggSpeed) + paused exclusion + partial flag
+  const parallel = summarizeQueueMetrics([
+    {status: 'downloading', fetchedBytes: 0, totalBytes: 10000, downloadSpeed: 100}, // 100s slow file
+    {status: 'downloading', fetchedBytes: 0, totalBytes: 9000, downloadSpeed: 900}, // 10s fast file
+    {status: 'queued', totalBytes: 10000}, // 10k queued
+    {status: 'paused', totalBytes: 50000}, // excluded from ETA
+    {status: 'queued'} // unsized -> partial flag
+  ]);
+  assert.equal(parallel.aggregateSpeed, 1000);
+  assert.equal(parallel.avgActiveSpeed, 500);
+  assert.equal(parallel.activeTransferCount, 2);
+  assert.equal(parallel.totalEtaSeconds, 100); // max(100, (10000+9000+10000)/1000 = 29)
+  assert.equal(parallel.totalEtaPartial, true);
+  assert.equal(parallel.totalBytesPartial, true);
+  assert.equal(parallel.sizedCount, 4);
+  assert.equal(parallel.unsizedCount, 1);
+});
+
+test('popup source URL helpers, task cards, and split-pane tab rendering preserve invariants', async () => {
+  const prevDocument = globalThis.document;
+  try {
+    const {
+      getTaskSourceUrl,
+      getSourceDomain,
+      hasOpenablePageUrl,
+      taskProgressNumsHtml,
+      queueTotalsBarHtml
+    } = await import('../src/pages/popup/format.js');
+    const {state} = await import('../src/pages/popup/state.js');
+    const {renderTaskCard, renderVideoQueueTab} = await import('../src/pages/popup/tabs/queue.js');
+
+    // getTaskSourceUrl & getSourceDomain
+    assert.equal(
+      getTaskSourceUrl({pageUrl: 'https://www.vimeo.com/12345', url: 'https://cdn.vimeo.com/a.mp4'}),
+      'https://www.vimeo.com/12345'
+    );
+    assert.equal(
+      getTaskSourceUrl({pageUrl: 'javascript:alert(1)', url: 'https://cdn.example.com/clip.mp4'}),
+      'https://cdn.example.com/clip.mp4'
+    );
+    assert.equal(getTaskSourceUrl({pageUrl: 'blob:https://example.com/abc', url: 'chrome-extension://abc/x'}), '');
+    assert.equal(getSourceDomain('https://www.dailymotion.com/video/x8abcde'), 'dailymotion.com');
+    assert.equal(getSourceDomain('not-a-url'), '');
+    assert.equal(hasOpenablePageUrl({url: 'https://cdn.example.com/a.mp4'}), false);
+    assert.equal(hasOpenablePageUrl({pageUrl: 'https://example.com/watch'}), true);
+
+    // renderTaskCard: source chip, data-source-url, no title overlap, speed badge & ETA/size
+    const activeTask = {
+      id: 't1',
+      fileName: 'Aerial Iceland 4K.mp4',
+      status: 'downloading',
+      progress: 50,
+      fetchedBytes: 50 * 1024 * 1024,
+      totalBytes: 100 * 1024 * 1024,
+      downloadSpeed: 2 * 1024 * 1024,
+      format: 'mp4',
+      outputFormat: 'mp4',
+      pageUrl: 'https://www.vimeo.com/999',
+      url: 'https://cdn.vimeo.com/999.mp4'
+    };
+    const cardHtml = renderTaskCard(activeTask, 2 * 1024 * 1024);
+    assert.match(cardHtml, /data-source-url="https:\/\/www\.vimeo\.com\/999"/);
+    assert.match(cardHtml, /data-source-domain="vimeo\.com"/);
+    assert.match(cardHtml, /class="task-source-chip"/);
+    assert.doesNotMatch(cardHtml, /class="task-title" title=/);
+    assert.match(cardHtml, /2\.0 MB\/s/);
+    assert.match(cardHtml, /50\.0 MB \/ 100\.0 MB/);
+    assert.match(cardHtml, /class="task-eta-badge"/);
+
+    // taskProgressNumsHtml preserves .task-speed-badge format
+    assert.match(taskProgressNumsHtml(activeTask), /task-speed-badge[\s\S]*2\.0 MB\/s/);
+    assert.match(queueTotalsBarHtml({
+      aggregateSpeed: 2 * 1024 * 1024,
+      activeTransferCount: 1,
+      totalDownloadedBytes: 50 * 1024 * 1024,
+      totalKnownBytes: 100 * 1024 * 1024,
+      totalBytesEstimated: false,
+      totalBytesPartial: false,
+      totalEtaSeconds: 25,
+      totalEtaEstimated: false,
+      totalEtaPartial: false
+    }), /Total ETA[\s\S]*25s[\s\S]*Total size[\s\S]*50\.0 MB \/ 100\.0 MB/);
+
+    // renderVideoQueueTab: tab dual-pane vs popup single-pane + .queue-summary + .size-badge
+    state.downloadView = 'detected';
+    state.detectedVideos = [
+      {videoUrl: 'https://cdn.test/720.mp4', format: 'mp4', quality: '720p', totalBytes: 25 * 1024 * 1024}
+    ];
+    state.tasks = [
+      activeTask,
+      {id: 'e1', fileName: 'Err1', status: 'error', error: 'Fail 1'},
+      {id: 'e2', fileName: 'Err2', status: 'error', error: 'Fail 2'},
+      {id: 'e3', fileName: 'Err3', status: 'error', error: 'Fail 3'},
+      {id: 'e4', fileName: 'Err4', status: 'error', error: 'Fail 4'}
+    ];
+
+    globalThis.document = {documentElement: {dataset: {surface: 'tab'}}};
+    const tabHtml = renderVideoQueueTab();
+    assert.match(tabHtml, /class="detected-pane"/);
+    assert.match(tabHtml, /data-pane="detected"/);
+    assert.match(tabHtml, /data-pane="queue"/);
+    assert.match(tabHtml, /class="size-badge"[^>]*>25\.0 MB</);
+    assert.match(tabHtml, /1 active · 0 waiting · 4 need attention/);
+    assert.match(tabHtml, /data-role="queue-totals"/);
+
+    globalThis.document = {documentElement: {dataset: {surface: 'popup'}}};
+    const popupDetectedHtml = renderVideoQueueTab();
+    assert.doesNotMatch(popupDetectedHtml, /class="detected-pane"/);
+    assert.doesNotMatch(popupDetectedHtml, /data-pane="queue"/);
+    assert.match(popupDetectedHtml, /class="size-badge"[^>]*>25\.0 MB</);
+
+    state.downloadView = 'queue';
+    const popupQueueHtml = renderVideoQueueTab();
+    assert.match(popupQueueHtml, /data-pane="queue"/);
+    assert.match(popupQueueHtml, /1 active · 0 waiting · 4 need attention/);
+    assert.match(popupQueueHtml, /data-role="queue-totals"/);
+  } finally {
+    if (prevDocument === undefined) delete globalThis.document;
+    else globalThis.document = prevDocument;
+  }
 });

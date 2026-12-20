@@ -7,6 +7,7 @@ import {mediaHeaders} from './media-headers.js';
 import {createMediaDiscovery} from './media-discovery.js';
 import {installNetworkStreamObserver} from './network-stream-observer.js';
 import {isXPage} from './x-media.js';
+import {socialPlatform} from './social-media.js';
 import {OffscreenDownload} from './offscreen-client.js';
 import {networkError, transientError, retryDelay, restoreError} from './network.js';
 import {needsSourceRefresh} from './source-refresh.js';
@@ -21,11 +22,22 @@ import {installMessageRouter, buildQueueRoutes} from './message-router.js';
 
 const isActiveStatus = status => status === 'downloading' || status === 'retrying';
 const CLEAR_RETRY = {retryAt: undefined, retryAttempt: undefined, retryMax: undefined, retryError: undefined};
-const SOURCE_REFRESH_RE = /open the original video page|open the post on x|open missav|474|expired/i;
+const SOURCE_REFRESH_RE = /open the original video page|open the post|open missav|474|expired/i;
+async function fetchPageHtml(pageUrl, fetchFn) {
+  if (isXPage(pageUrl) || socialPlatform(pageUrl) === 'bsky') return '';
+  try {
+    return await fetchFn(pageUrl, {Referer: pageUrl});
+  } catch (error) {
+    if (error?.name === 'AbortError') throw error;
+    const site = socialPlatform(pageUrl);
+    if (site === 'instagram' || site === 'reddit') return '';
+    throw error;
+  }
+}
 const isSourceRefreshError = error => Boolean(error?.needsSourceRefresh || needsSourceRefresh(error) || SOURCE_REFRESH_RE.test(error?.message || ''));
 const needsMp4Rebuild = task => task.format === 'm3u8' && task.outputFormat === 'mp4' && task.outputExtension === 'mp4' && task.outputConverterVersion !== MP4_CONVERTER_VERSION;
 
-export function installQueueManager({queueStorage, historyStorage, settingsStorage, HlsDownloader = PersistentHlsDownloader, registerBlob, bindBlob, clearBlob, formatFilename, withSubdir}) {
+export function installQueueManager({queueStorage, historyStorage, historyFoldersStorage, settingsStorage, visitedTracker, historySync, HlsDownloader = PersistentHlsDownloader, registerBlob, bindBlob, clearBlob, formatFilename, withSubdir}) {
   const active = new Map(), operations = new Map(), meter = new SpeedMeter();
   const useOffscreen = HlsDownloader === PersistentHlsDownloader && Boolean(chrome.offscreen?.createDocument);
   const windowManager = installWindowManager();
@@ -40,9 +52,26 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
   const signalQueueChange = () => { roomRevision++; for (const wake of [...roomWaiters]) wake(); };
   const taskById = async id => (await queueStorage.get()).tasks.find(t => t.id === id);
   const patch = (id, value) => queueStorage.updateTask(id, value);
-  const notify = message => chrome.runtime.sendMessage(message).catch(() => {});
+  const notify = message => {
+    Promise.resolve(chrome.runtime?.sendMessage?.(message)).catch(() => {});
+    if (message?.type === 'media-detection-updated' && Number.isInteger(message.tabId) && chrome.tabs?.sendMessage) {
+      Promise.resolve(chrome.tabs.sendMessage(message.tabId, message)).catch(() => {});
+    }
+  };
+  const maybeScheduleOffscreenIdle = () => {
+    if (!useOffscreen) return;
+    if (active.size === 0) offscreen.scheduleIdleClose?.();
+    else offscreen.touchActivity?.();
+  };
   installNetworkStreamObserver({discovery, notify});
-  const {fetchResource, fetchText} = createResourceFetcher({useOffscreen, ensureOffscreen: offscreen.ensureOffscreen, headerRules, notify});
+  const {fetchResource, fetchText} = createResourceFetcher({
+    useOffscreen,
+    ensureOffscreen: offscreen.ensureOffscreen,
+    touchActivity: offscreen.touchActivity,
+    scheduleIdleClose: maybeScheduleOffscreenIdle,
+    headerRules,
+    notify
+  });
 
   const serial = (id, fn) => {
     const next = (operations.get(id) || Promise.resolve()).then(fn);
@@ -79,22 +108,33 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     return next;
   }
 
-  const recordCompletion = (task, entry) => historyStorage.addRecord(
-    entry?.savedFileName || task.savedFileName || task.fileName || 'video',
-    task.url,
-    task.pageUrl,
-    {
-      taskId: task.id, batchId: task.batchId, title: task.title || task.fileName, creator: task.creator, quality: task.quality,
-      format: entry?.task?.outputExtension || task.outputExtension || task.format, thumbnail: task.thumbnail, thumbnails: task.thumbnails,
-      bytes: entry?.task?.outputBytes || task.outputBytes || entry?.instance?.getBytesReceived?.() || task.fetchedBytes || task.cachedBytes,
-      downloadId: entry?.saveId ?? task.chromeDownloadId
+  const recordCompletion = async (task, entry) => {
+    const record = await historyStorage.addRecord(
+      entry?.savedFileName || task.savedFileName || task.fileName || 'video',
+      task.url,
+      task.pageUrl,
+      {
+        taskId: task.id, batchId: task.batchId, title: task.title || task.fileName, creator: task.creator, quality: task.quality,
+        format: entry?.task?.outputExtension || task.outputExtension || task.format, thumbnail: task.thumbnail, thumbnails: task.thumbnails,
+        ...(task.platform ? {platform: task.platform} : {}),
+        ...(task.mediaType ? {mediaType: task.mediaType} : {}),
+        ...(task.folder ? {folder: task.folder} : {}),
+        bytes: entry?.task?.outputBytes || task.outputBytes || entry?.instance?.getBytesReceived?.() || task.fetchedBytes || task.cachedBytes || task.totalBytes,
+        downloadId: entry?.saveId ?? task.chromeDownloadId
+      }
+    );
+    if (record && historySync?.pushRecord) {
+      Promise.resolve(historySync.pushRecord(record)).catch(() => {});
     }
-  );
+    return record;
+  };
 
   const fileSaver = createFileSaver({
     ensureOffscreen: offscreen.ensureOffscreen, registerBlob, bindBlob, clearBlob, formatFilename, withSubdir, notify,
     queueStorage, settingsStorage, active, useOffscreen, needsMp4Rebuild, patch, progress, completed, failed,
-    recordCompletion, removeTaskCache: offscreen.removeTaskCache, schedule
+    recordCompletion, removeTaskCache: offscreen.removeTaskCache, schedule,
+    onCompleted: () => maybeAutoResumePaused().catch(error => console.error('[queue] auto-resume', error)),
+    scheduleIdleClose: maybeScheduleOffscreenIdle
   });
 
   const callbacks = (task, entry) => ({
@@ -103,14 +143,54 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     onError: error => failed(task, entry, error).catch(console.error)
   });
 
+  const buildTaskMeta = task => (task ? {
+    id: task.id,
+    platform: task.platform,
+    creator: task.creator,
+    title: task.title,
+    mediaType: task.mediaType,
+    quality: task.quality,
+    format: task.outputExtension || task.format,
+    pageUrl: task.pageUrl,
+    url: task.url,
+    fileName: task.fileName
+  } : undefined);
+
   const remoteInstance = (task, entry) => new OffscreenDownload({
     task: {...task, downloadSubdir: entry.subdir},
     ensureOffscreen: offscreen.ensureOffscreen,
-    saveFile: options => fileSaver.saveFile({...options, entry}),
+    saveFile: options => fileSaver.saveFile({...options, entry, meta: buildTaskMeta(entry.task || task)}),
     ...callbacks(task, entry),
     onFailure: error => failed(entry.task, entry, error).catch(console.error),
     onSourceRefreshed: async source => { Object.assign(entry.task, source); entry.kind = source.format === 'm3u8' ? 'm3u8' : 'mp4'; await patch(task.id, source); }
   });
+
+  async function maybeAutoResumePaused() {
+    const settings = await settingsStorage.get();
+    if (!settings?.autoResumePaused) return false;
+    const limit = normalizeQueueLimit(settings.maxConcurrentTasks);
+    if (limit <= 0) return false;
+    const tasks = (await queueStorage.get()).tasks || [];
+    const recovered = tasks.filter(t => isActiveStatus(t.status) && !active.has(t.id)).length;
+    const occupied = recovered + [...active.values()].filter(e => !e.paused && !e.finished).length;
+    if (occupied >= limit) return false;
+    const candidate = tasks
+      .filter(t =>
+        t.status === 'paused' &&
+        (!t.batchId || (!profileBatch.pausedBatches.has(t.batchId) && !profileBatch.cancelledBatches.has(t.batchId)))
+      )
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0))[0];
+    if (!candidate) return false;
+    let resumed = false;
+    await serial(candidate.id, async () => {
+      const fresh = await taskById(candidate.id);
+      if (fresh?.status === 'paused' && (!fresh.batchId || (!profileBatch.pausedBatches.has(fresh.batchId) && !profileBatch.cancelledBatches.has(fresh.batchId)))) {
+        await resume(fresh.id);
+        resumed = true;
+      }
+    });
+    return resumed;
+  }
 
   async function completed(task, entry) {
     if (active.get(task.id) !== entry || entry.deleted || entry.finished) return;
@@ -122,7 +202,9 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     if (useOffscreen && !(entry.instance instanceof OffscreenDownload)) await notify({type: 'mf-offscreen-command', command: 'drop', taskId: task.id});
     await offscreen.removeTaskCache(task);
     notify({type: 'download-task-complete', taskId: task.id, fileName: task.fileName});
-    schedule();
+    await schedule();
+    await maybeAutoResumePaused().catch(error => console.error('[queue] auto-resume', error));
+    maybeScheduleOffscreenIdle();
   }
 
   async function failed(task, entry, error) {
@@ -147,6 +229,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     if (useOffscreen && !(entry.instance instanceof OffscreenDownload)) await notify({type: 'mf-offscreen-command', command: 'drop', taskId: task.id});
     if (!retry) notify({type: 'download-task-error', taskId: task.id, error: error.message});
     schedule();
+    maybeScheduleOffscreenIdle();
   }
 
   function progress(task, entry, data) {
@@ -168,9 +251,14 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       ...meter.update(task.id, bytes, entry.paused || data.isFileDownloading || Boolean(data.retrying))
     };
     if (typeof data.chromeDownloadId === 'number') value.chromeDownloadId = data.chromeDownloadId;
-    if (data.totalBytes > 0) value.totalBytes = data.totalBytes;
+    if (data.totalBytes > 0) value.totalBytes = Math.round(data.totalBytes);
+    if (typeof data.totalBytesEstimated === 'boolean') value.totalBytesEstimated = data.totalBytesEstimated;
     if (data.outputExtension) value.outputExtension = data.outputExtension;
-    if (data.outputBytes > 0) value.outputBytes = data.outputBytes;
+    if (data.outputBytes > 0) {
+      value.outputBytes = data.outputBytes;
+      value.totalBytes = Math.round(data.outputBytes);
+      value.totalBytesEstimated = false;
+    }
     if (data.outputConverterVersion) value.outputConverterVersion = data.outputConverterVersion;
     if (data.phase) value.phase = data.phase;
     if (data.fallbackReason) value.fallbackReason = data.fallbackReason;
@@ -219,7 +307,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       const settings = await settingsStorage.get();
       if (entry.deleted || profileBatch.cancelledBatches.has(fresh.batchId)) return;
       entry.subdir = settings.downloadSubdir || '';
-      const cb = callbacks(fresh, entry), saveForTask = options => fileSaver.saveFile({...options, entry});
+      const cb = callbacks(fresh, entry), saveForTask = options => fileSaver.saveFile({...options, entry, meta: buildTaskMeta(entry.task || fresh)});
       if (fresh.outputReady && fresh.outputCacheFileName && !needsMp4Rebuild(fresh)) { await fileSaver.exportCachedSave(fresh, entry); return; }
       if (needsMp4Rebuild(fresh)) { fresh.outputReady = false; await patch(task.id, {outputReady: false}); }
       if (useOffscreen) {
@@ -231,14 +319,15 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       }
       if (!fresh.url) {
         const fetchForTask = (url, headers) => fetchText(url, headers, entry.controller.signal);
-        const media = await resolveMedia(await fetchForTask(fresh.pageUrl, {Referer: fresh.pageUrl}), fresh.pageUrl, fresh.quality, fetchForTask, {preferMp4: fresh.outputFormat === 'mp4'});
+        const html = await fetchPageHtml(fresh.pageUrl, fetchForTask);
+        const media = await resolveMedia(html, fresh.pageUrl, fresh.quality, fetchForTask, {preferMp4: fresh.outputFormat === 'mp4', outputFormat: fresh.outputFormat || ''});
         entry.controller.signal.throwIfAborted();
         if (downloadedRecord((await historyStorage.get()).records || [], fresh.pageUrl, media.url)) { active.delete(task.id); await queueStorage.removeTask(task.id); schedule(); return; }
         Object.assign(fresh, media); entry.kind = media.format === 'm3u8' ? 'm3u8' : 'mp4'; await patch(fresh.id, media);
       }
       const resolveSource = fresh.pageUrl ? async signal => {
         const fetchFresh = (url, headers) => fetchText(url, headers, signal);
-        const html = isXPage(fresh.pageUrl) ? '' : await fetchFresh(fresh.pageUrl, {Referer: fresh.pageUrl});
+        const html = await fetchPageHtml(fresh.pageUrl, fetchFresh);
         const media = await resolveMedia(html, fresh.pageUrl, fresh.quality, fetchFresh, {format: kind === 'm3u8' ? 'm3u8' : fresh.format || 'mp4', strictQuality: true});
         return {...media, headers: mediaHeaders(media.headers || fresh.headers, fresh.pageUrl)};
       } : undefined;
@@ -250,7 +339,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       if (entry.deleted || profileBatch.cancelledBatches.has(fresh.batchId)) return;
       entry.phase = 'fetching'; meter.update(task.id, kind === 'mp4' ? fresh.cachedBytes || 0 : 0);
       const running = entry.kind === 'm3u8'
-        ? entry.instance.start(fresh.url, {outputFormat: fresh.outputFormat || 'source', fileName: fresh.fileName || 'video', headers: fresh.headers, quality: fresh.quality, opfsFileName: fresh.opfsCacheFileName, downloadSubdir: entry.subdir})
+        ? entry.instance.start(fresh.url, {outputFormat: fresh.outputFormat || 'source', fileName: fresh.fileName || 'video', headers: fresh.headers, quality: fresh.quality, audioUrl: fresh.audioUrl, opfsFileName: fresh.opfsCacheFileName, downloadSubdir: entry.subdir})
         : entry.instance.start({...fresh, ...cb, resumeFromByte: fresh.cachedBytes || 0, opfsFileName: fresh.opfsCacheFileName, downloadSubdir: entry.subdir});
       Promise.resolve(running).catch(error => failed(fresh, entry, error.message));
     } catch (error) { await failed(fresh, entry, error); }
@@ -294,6 +383,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
         retryTimer = setTimeout(() => schedule(), Math.max(1, when - Date.now())); retryTimer.unref?.();
         chrome.alarms?.create('mediaflow-queue-retry', {when});
       } else chrome.alarms?.clear('mediaflow-queue-retry');
+      maybeScheduleOffscreenIdle();
     }
   }
 
@@ -318,6 +408,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
       await patch(id, {status: queueLimited ? 'queued' : 'paused', ...(queueLimited ? {phase: 'waiting'} : {}), cachedBytes: entry?.instance?.getBytesReceived?.() ?? task.cachedBytes, downloadSpeed: 0, speedFormatted: '', ...CLEAR_RETRY});
     }
     meter.clear(id); schedule();
+    maybeScheduleOffscreenIdle();
   }
 
   async function resume(id) {
@@ -370,6 +461,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     await queueStorage.removeTask(id);
     await offscreen.removeTaskCache(task);
     meter.clear(id); schedule();
+    maybeScheduleOffscreenIdle();
   }
 
   const profileBatch = createProfileBatch({
@@ -380,7 +472,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
 
   installMessageRouter(buildQueueRoutes({
     getReady: () => ready, active, windowManager, discovery, headerRules, offscreen, profileBatch,
-    queueStorage, historyStorage, settingsStorage, admit, serial, pause, resume, remove, patch, schedule,
+    queueStorage, historyStorage, historyFoldersStorage, settingsStorage, visitedTracker, historySync, admit, serial, pause, resume, remove, patch, schedule,
     getSchedulingPromise: () => schedulingPromise, fetchResource, fetchText, notify
   }));
   fileSaver.installDownloadListener();
@@ -447,6 +539,7 @@ export function installQueueManager({queueStorage, historyStorage, settingsStora
     for (const run of remoteRuns) if (!await taskById(run.taskId)) await notify({type: 'mf-offscreen-command', command: 'drop', taskId: run.taskId});
     initialized = true;
     await schedule();
+    maybeScheduleOffscreenIdle();
   })().catch(console.error);
 
   return {

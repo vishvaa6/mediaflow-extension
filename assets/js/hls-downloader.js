@@ -56,6 +56,7 @@ export class HlsDownloader {
     this.urlGeneration = 0;
     this.sourceResolved = false;
     this.refreshAttempted = false;
+    this.renewedAudioUrl = '';
     this.outputFile = null;
     this.fallbackReason = undefined;
     this.remuxer = null;
@@ -63,6 +64,8 @@ export class HlsDownloader {
     this.remuxNext = 0;
     this.remuxTail = Promise.resolve();
     this.remuxEnabled = false;
+    this.trackStats = null;
+    this.exactRangeTotalBytes = 0;
     const running = this.run();
     this.currentRun = running;
     return running.finally(() => { if (this.currentRun === running) this.currentRun = null; });
@@ -129,13 +132,49 @@ export class HlsDownloader {
       })
     };
   }
-  async loadPlaylist(url) {
+  async loadMediaPlaylist(url, mainDefinitions = null) {
     for (let depth=0;depth<6;depth++) {
       const response = await withRetry(() => this.request(url),this.retryOptions());
-      const parsed = parsePlaylist(new TextDecoder().decode(response.data),response.url);
+      const parsed = parsePlaylist(new TextDecoder().decode(response.data),response.url,mainDefinitions);
       if (!parsed.variants) return {...parsed,playlistUrl:response.url};
+      if (parsed.definitions) mainDefinitions = {...mainDefinitions,...parsed.definitions};
+      url = chooseVariant(parsed.variants,this.options.quality).url;
+    }
+    throw Error('Too many nested HLS playlists');
+  }
+  async loadPlaylist(url, explicitAudioUrl = this.options.audioUrl) {
+    let audioUrl = explicitAudioUrl || '';
+    let mainDefinitions = null;
+    let bandwidth = 0;
+    for (let depth=0;depth<6;depth++) {
+      const response = await withRetry(() => this.request(url),this.retryOptions());
+      const parsed = parsePlaylist(new TextDecoder().decode(response.data),response.url,mainDefinitions);
+      if (!parsed.variants) {
+        if (!audioUrl) return {...parsed,bandwidth,playlistUrl:response.url};
+        if (this.options.outputFormat !== 'mp4') throw Error('This HLS stream uses a separate audio track, which is not supported in Original format');
+        const audio = await this.loadMediaPlaylist(audioUrl,mainDefinitions);
+        return {
+          units: [
+            ...parsed.units.map(u => ({...u, track: 'main'})),
+            ...audio.units.map(u => ({...u, track: 'audio'}))
+          ],
+          outputExtension: parsed.outputExtension,
+          audioExtension: audio.outputExtension,
+          hasSeparateAudio: true,
+          audioPlaylistUrl: audio.playlistUrl,
+          bandwidth,
+          playlistUrl: response.url
+        };
+      }
+      if (parsed.definitions) mainDefinitions = {...mainDefinitions,...parsed.definitions};
       const chosen = chooseVariant(parsed.variants,this.options.quality);
-      if (chosen.audio && parsed.audioGroups.includes(chosen.audio)) throw Error('This HLS stream uses a separate audio track, which is not supported');
+      if (!bandwidth) bandwidth = chosen.averageBandwidth || chosen.bandwidth || 0;
+      if (chosen.audio && parsed.audioGroups.includes(chosen.audio)) {
+        if (this.options.outputFormat !== 'mp4' || !chosen.audioUrl) {
+          throw Error('This HLS stream uses a separate audio track, which is not supported');
+        }
+        audioUrl = chosen.audioUrl;
+      }
       url = chosen.url;
     }
     throw Error('Too many nested HLS playlists');
@@ -147,6 +186,7 @@ export class HlsDownloader {
     const source = typeof result === 'string' ? {url:result} : result;
     if (!source?.url || (source.format && source.format !== 'm3u8')) throw Error('The original HLS format is unavailable; cached segments were kept');
     if (source.headers) this.options = {...this.options,headers:source.headers};
+    this.renewedAudioUrl = source.audioUrl || '';
     return source.url;
   }
   async prepare() {
@@ -164,7 +204,7 @@ export class HlsDownloader {
       catch (error) {
         if (this.stopped() || !needsSourceRefresh(error) || !this.resolveSource) throw error;
         try{source = await this.renewSource();}catch(refreshError){throw retain474OnMissingSource(error,refreshError);}
-        playlist = await this.loadPlaylist(source);
+        playlist = await this.loadPlaylist(source,this.renewedAudioUrl || this.options.audioUrl);
       }
       let keyIndex = 0;
       const keys = new Map();
@@ -173,28 +213,106 @@ export class HlsDownloader {
         return {...unit,cacheName:`${base}.hls-seg-${String(index).padStart(7,'0')}`,
           key:unit.key ? {...unit.key,cacheName:keys.get(unit.key.url)} : null};
       });
-      this.manifest = {version:1,sourceUrl:this.url,refreshSourceUrl:source,playlistUrl:playlist.playlistUrl,outputExtension:playlist.outputExtension,units,createdAt:Date.now()};
+      this.manifest = {
+        version:1,
+        sourceUrl:this.url,
+        refreshSourceUrl:source,
+        playlistUrl:playlist.playlistUrl,
+        audioPlaylistUrl:playlist.audioPlaylistUrl || this.renewedAudioUrl || this.options.audioUrl || '',
+        hasSeparateAudio:Boolean(playlist.hasSeparateAudio),
+        audioExtension:playlist.audioExtension || '',
+        outputExtension:playlist.outputExtension,
+        bandwidth:Number(playlist.bandwidth) || 0,
+        units,
+        createdAt:Date.now()
+      };
       await this.saveManifest();
     }
     this.bytesReceived = 0;
     this.completedSegments = 0;
     this.totalSegments = this.manifest.units.reduce((count,unit)=>count+(!unit.isMap?1:0),0);
+    this.trackStats = {
+      main: {totalDuration:0, totalSegCount:0, completedDuration:0, completedSegBytes:0, completedSegCount:0, mapBytes:0},
+      audio: {totalDuration:0, totalSegCount:0, completedDuration:0, completedSegBytes:0, completedSegCount:0, mapBytes:0}
+    };
+    let allByteRange = this.manifest.units.length > 0;
+    let rangeSum = 0;
+    for (const unit of this.manifest.units) {
+      if (unit.range && unit.range.length > 0) rangeSum += unit.range.length;
+      else allByteRange = false;
+      const track = unit.track === 'audio' ? this.trackStats.audio : this.trackStats.main;
+      if (!unit.isMap) {
+        track.totalSegCount++;
+        if (unit.duration > 0) track.totalDuration += unit.duration;
+      }
+    }
+    this.exactRangeTotalBytes = allByteRange ? rangeSum : 0;
     // A new checkpoint is persisted before any segment can be committed.
     // Only a restored checkpoint can have matching, trustworthy segment files.
     for (let i=0;previous && i<this.manifest.units.length;i++) {
       this.check();
       try {
         const file = await this.readFile(this.manifest.units[i].cacheName);
-        if (file.size > 0) { this.completed.add(i); this.bytesReceived += file.size; if(!this.manifest.units[i].isMap)this.completedSegments++; }
+        if (file.size > 0) {
+          this.completed.add(i);
+          this.bytesReceived += file.size;
+          if(!this.manifest.units[i].isMap)this.completedSegments++;
+          this.recordUnitBytes(this.manifest.units[i], file.size);
+        }
       } catch (error) { if (error.name !== 'NotFoundError') throw error; }
     }
     this.report();
   }
+  recordUnitBytes(unit, byteLength) {
+    if (!this.trackStats || !unit || !(byteLength > 0)) return;
+    const track = unit.track === 'audio' ? this.trackStats.audio : this.trackStats.main;
+    if (unit.isMap) {
+      track.mapBytes += byteLength;
+    } else {
+      track.completedSegBytes += byteLength;
+      track.completedSegCount++;
+      if (unit.duration > 0) track.completedDuration += unit.duration;
+    }
+  }
+  estimateTotalBytes() {
+    const finalBytes = this.outputFile ? this.manifest?.convertedBytes : this.manifest?.outputBytes;
+    if (finalBytes > 0) {
+      return {totalBytes: Math.round(finalBytes), totalBytesEstimated: false};
+    }
+    if (this.exactRangeTotalBytes > 0) {
+      return {totalBytes: Math.round(this.exactRangeTotalBytes), totalBytesEstimated: false};
+    }
+    if (this.trackStats) {
+      let estimated = 0;
+      let hasTrackEstimate = false;
+      for (const track of [this.trackStats.main, this.trackStats.audio]) {
+        if (track.totalSegCount <= 0 || track.completedSegCount <= 0) continue;
+        if (track.totalDuration > 0 && track.completedDuration > 0) {
+          estimated += track.completedSegBytes * (track.totalDuration / track.completedDuration) + track.mapBytes;
+        } else {
+          estimated += track.completedSegBytes * (track.totalSegCount / track.completedSegCount) + track.mapBytes;
+        }
+        hasTrackEstimate = true;
+      }
+      if (hasTrackEstimate && estimated > 0) {
+        return {totalBytes: Math.max(this.bytesReceived, Math.round(estimated)), totalBytesEstimated: true};
+      }
+      const bw = Number(this.manifest?.bandwidth) || 0;
+      const mainDur = this.trackStats.main.totalDuration || 0;
+      if (bw > 0 && mainDur > 0) {
+        return {totalBytes: Math.round((bw / 8) * mainDur), totalBytesEstimated: true};
+      }
+    }
+    return {totalBytes: 0, totalBytesEstimated: false};
+  }
   report(extra = {}) {
     const total = this.totalSegments || 0, done = this.completedSegments || 0;
+    const estimate = this.estimateTotalBytes();
     this.callbacks.onProgress?.({bytesReceived:this.bytesReceived,finishNum:done,targetSegment:total,errorNum:0,
       progress:total ? done/total*90 : 0,isFileDownloading:false,outputExtension:this.manifest?.outputExtension,
-      phase:this.remuxEnabled && !this.remuxError?'downloading-mp4':'downloading',retrying:false,...extra});
+      phase:this.remuxEnabled && !this.remuxError?'downloading-mp4':'downloading',retrying:false,
+      ...(estimate.totalBytes > 0 ? {totalBytes:estimate.totalBytes,totalBytesEstimated:estimate.totalBytesEstimated} : {}),
+      ...extra});
   }
   async refreshUrls(generation) {
     if (generation !== this.urlGeneration) return;
@@ -202,7 +320,8 @@ export class HlsDownloader {
       if (this.refreshAttempted) throw Error('The media link was rejected after refresh. Cached segments were kept; open the original video page and retry.');
       this.refreshAttempted = true;
       let source = this.manifest.refreshSourceUrl || this.manifest.sourceUrl, playlist;
-      try { playlist = await this.loadPlaylist(source); }
+      const audioUrl = () => this.renewedAudioUrl || this.manifest.audioPlaylistUrl || this.options.audioUrl;
+      try { playlist = await this.loadPlaylist(source,audioUrl()); }
       catch (error) {
         if (this.stopped() || !needsSourceRefresh(error) || !this.resolveSource || this.sourceResolved) throw error;
       }
@@ -211,12 +330,14 @@ export class HlsDownloader {
       const unchanged = playlist && playlist.units.every((unit,i) => unit.url === this.manifest.units[i]?.url && unit.key?.url === this.manifest.units[i]?.key?.url);
       if ((!playlist || unchanged) && this.resolveSource && !this.sourceResolved) {
         source = await this.renewSource();
-        playlist = await this.loadPlaylist(source);
+        playlist = await this.loadPlaylist(source,audioUrl());
       }
       if (!compatiblePlaylists(this.manifest.units,playlist.units)) throw Error('The video playlist changed. Cached segments were preserved; the download will not restart');
       this.manifest.units = this.manifest.units.map((unit,i) => ({...unit,url:playlist.units[i].url,key:unit.key ? {...unit.key,...playlist.units[i].key} : null}));
       this.manifest.playlistUrl = playlist.playlistUrl;
       this.manifest.refreshSourceUrl = source;
+      if (playlist.audioPlaylistUrl) this.manifest.audioPlaylistUrl = playlist.audioPlaylistUrl;
+      else if (this.renewedAudioUrl) this.manifest.audioPlaylistUrl = this.renewedAudioUrl;
       await this.saveManifest();
       this.urlGeneration++;
     })().finally(() => { this.refreshPromise = null; });
@@ -265,6 +386,7 @@ export class HlsDownloader {
           this.completed.add(index);
           if(!unit.isMap)this.completedSegments++;
           this.bytesReceived += data.length;
+          this.recordUnitBytes(unit, data.length);
           this.queueRemux();
           this.report();
           return;
@@ -285,7 +407,7 @@ export class HlsDownloader {
     });
   }
   async prepareRemux() {
-    if(this.options.outputFormat==='mp4' && (this.manifest.outputExtension==='mp4' || this.manifest.outputExtension==='ts' && this.transmuxerFactory)){
+    if(this.options.outputFormat==='mp4' && (this.manifest.outputExtension==='mp4' || this.manifest.hasSeparateAudio || this.manifest.outputExtension==='ts' && this.transmuxerFactory)){
       const converted=this.options.opfsFileName+'.converted.mp4';
       if(this.completed.size===this.manifest.units.length && this.manifest.convertedBytes && this.manifest.converterVersion===MP4_CONVERTER_VERSION){
         try {if((await this.readFile(converted)).size===this.manifest.convertedBytes){this.outputFile=converted;return;}}catch{}
@@ -302,7 +424,14 @@ export class HlsDownloader {
       if(this.remuxError)return;
       while(this.remuxNext<this.manifest.units.length && this.completed.has(this.remuxNext)){
         this.check();
-        this.remuxer ||= await createMp4Remuxer({root:this.root,output:this.options.opfsFileName+'.converted.mp4',transmuxerFactory:this.transmuxerFactory,fragmented:this.manifest.outputExtension==='mp4',check:()=>this.check()});
+        this.remuxer ||= await createMp4Remuxer({
+          root:this.root,
+          output:this.options.opfsFileName+'.converted.mp4',
+          transmuxerFactory:this.transmuxerFactory,
+          fragmented:this.manifest.outputExtension==='mp4',
+          audioFragmented:this.manifest.audioExtension==='mp4',
+          check:()=>this.check()
+        });
         await this.remuxer.append(this.manifest.units[this.remuxNext]);
         this.remuxNext++;
       }
@@ -322,8 +451,12 @@ export class HlsDownloader {
       }catch(error){
         this.check();
         if(error.code!=='CONVERSION_UNSUPPORTED')throw error;
-        if(this.manifest.outputExtension==='mp4')throw Error('This MP4 stream could not be finalized safely. Cached segments were kept. '+error.message);
-        this.fallbackReason='MP4 conversion is unavailable for this stream; saving the original TS format.';
+        if(this.manifest.hasSeparateAudio)throw Error('This separate-audio MP4 stream could not be finalized safely. Cached segments were kept. '+error.message);
+        if(this.manifest.outputExtension==='mp4'){
+          this.fallbackReason='Indexed MP4 conversion is unavailable for this stream; saving as fragmented MP4.';
+        }else{
+          this.fallbackReason='MP4 conversion is unavailable for this stream; saving the original TS format.';
+        }
         this.report({fallbackReason:this.fallbackReason});
       }
     }
@@ -375,7 +508,7 @@ export class HlsDownloader {
       this.check();
       const outputExtension = this.outputFile ? 'mp4' : this.manifest.outputExtension;
       const outputBytes=this.outputFile?this.manifest.convertedBytes:this.manifest.outputBytes;
-      this.report({isFileDownloading:true,progress:94,phase:'saving',outputExtension,outputBytes,outputConverterVersion:this.outputFile?MP4_CONVERTER_VERSION:undefined,outputCacheFileName:this.outputFile || this.options.opfsFileName,fallbackReason:this.fallbackReason});
+      this.report({isFileDownloading:true,progress:94,phase:'saving',outputExtension,outputBytes,totalBytes:outputBytes,totalBytesEstimated:false,outputConverterVersion:this.outputFile?MP4_CONVERTER_VERSION:undefined,outputCacheFileName:this.outputFile || this.options.opfsFileName,fallbackReason:this.fallbackReason});
       await this.saveFile({opfsFileName:this.outputFile || this.options.opfsFileName,fileName:this.options.fileName,format:outputExtension === 'mp4' ? 'mp4' : 'm3u8',
         downloadSubdir:this.options.downloadSubdir,bytesReceived:outputBytes,outputConverterVersion:this.outputFile?MP4_CONVERTER_VERSION:undefined,onProgress:data => this.report(data)});
       if (!this.destroyed) this.callbacks.onComplete?.({fileName:this.options.fileName});

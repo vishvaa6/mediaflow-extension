@@ -3,6 +3,7 @@ import {DirectDownloader} from './direct-downloader.js';
 import {resolveMedia} from './media-resolver.js';
 import {mediaHeaders} from './media-headers.js';
 import {isXPage} from './x-media.js';
+import {socialPlatform} from './social-media.js';
 import {fetchBytes,errorData,restoreError,networkError} from './network.js';
 import {createProgressReporter} from './progress-reporter.js';
 
@@ -17,8 +18,18 @@ async function fetchText(url,headers={}){
   try {return new TextDecoder().decode((await fetchBytes(url,{headers:clean,signal:controller.signal,maxBytes:16*1024*1024})).data);}
   finally {if(id)await headerBridge.remove(id);}
 }
+async function fetchPageHtml(pageUrl){
+  if(isXPage(pageUrl) || socialPlatform(pageUrl)==='bsky')return '';
+  try{return await fetchText(pageUrl,{Referer:pageUrl});}
+  catch(error){
+    if(error?.name==='AbortError')throw error;
+    const site=socialPlatform(pageUrl);
+    if(site==='instagram' || site==='reddit')return '';
+    throw error;
+  }
+}
 async function resolveSource(strict=false){
-  const html=isXPage(task.pageUrl)?'':await fetchText(task.pageUrl,{Referer:task.pageUrl});
+  const html=await fetchPageHtml(task.pageUrl);
   const source=await resolveMedia(html,task.pageUrl,task.quality,fetchText,{...(strict?{format:task.format,strictQuality:true}:{}),preferMp4:task.outputFormat==='mp4'});
   source.headers=mediaHeaders(source.headers || task.headers,task.pageUrl);
   source.title ||= task.title;
@@ -47,7 +58,8 @@ async function run(value){
     const saveFile=async output=>{
       controller.signal.throwIfAborted();
       reporter.flush();
-      emit('ready',{output:{...output,onProgress:undefined,outputExtension:output.format==='m3u8'?'ts':output.format}});
+      const outExt=output.format==='m3u8'?'ts':(output.format==='jpeg'?'jpg':output.format);
+      emit('ready',{output:{...output,onProgress:undefined,outputExtension:outExt}});
     };
     const renewal=task.pageUrl?()=>resolveSource(true):undefined;
     if(hls){
@@ -55,11 +67,13 @@ async function run(value){
       controller.signal.throwIfAborted();
       engine=new HlsDownloader({saveFile,headerBridge,resolveSource:renewal,maxConcurrent:4,timeout:60000,
         transmuxerFactory:task.outputFormat==='mp4'?()=>new globalThis.muxjs.Transmuxer({keepOriginalTimestamps:false,remux:true}):undefined,onProgress,onFailure});
-      await engine.start(task.url,{fileName:task.fileName,headers:task.headers,quality:task.quality,opfsFileName:task.opfsCacheFileName,outputFormat:task.outputFormat || 'source',downloadSubdir:task.downloadSubdir});
+      await engine.start(task.url,{fileName:task.fileName,headers:task.headers,quality:task.quality,audioUrl:task.audioUrl,opfsFileName:task.opfsCacheFileName,outputFormat:task.outputFormat || 'source',downloadSubdir:task.downloadSubdir});
     }else{
       engine=new DirectDownloader({saveFile,headerBridge,resolveSource:renewal,onSourceRefreshed:source=>{Object.assign(task,source);emit('source',{source});}});
-      const fallbackReason=task.outputFormat==='mp4' && task.format==='webm'?'MP4 is unavailable; saving the original WebM format.':undefined;
-      await engine.start({...task,opfsFileName:task.opfsCacheFileName,onProgress:data=>onProgress({...data,outputExtension:task.format,outputCacheFileName:task.opfsCacheFileName,fallbackReason}),onFailure});
+      const directFormat=task.format==='jpeg'?'jpg':task.format;
+      const isImage=directFormat==='jpg' || directFormat==='webp' || directFormat==='png';
+      const fallbackReason=!isImage && task.outputFormat==='mp4' && directFormat==='webm'?'MP4 is unavailable; saving the original WebM format.':undefined;
+      await engine.start({...task,format:directFormat,opfsFileName:task.opfsCacheFileName,onProgress:data=>onProgress({...data,outputExtension:directFormat,outputCacheFileName:task.opfsCacheFileName,fallbackReason}),onFailure});
     }
   }catch(error){reporter.flush();if(!stopped)emit('error',{error:errorData(networkError(error))});}
   finally{reporter.flush();reporter.dispose();}

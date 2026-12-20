@@ -149,12 +149,17 @@ const card=(id,name,style='')=>`<article data-testid="tweet" id="card-${name}" s
     assert.ok(expanded.width>120 && Math.abs(buttonBefore.x-buttonAfter.x)<2,'the pill expands to the left without moving the download icon');
     const qualityBox=await firstQuality.boundingBox();
     assert.ok(Math.abs(qualityBox.y+qualityBox.height/2-buttonAfter.y-buttonAfter.height/2)<1,'quality and download are vertically aligned');
-    const glint=firstPill.locator('.mediaflow-glint');
-    const glintOffset=()=>glint.evaluate(node=>parseFloat(getComputedStyle(node).backgroundPositionX));
-    await firstQuality.hover();
-    const leftHighlight=await glintOffset();
-    await firstButton.hover();
-    assert.ok(await glintOffset()<leftHighlight-20,'the glass highlight follows the pointer along the fixed rim');
+    assert.equal(await firstPill.locator('.mediaflow-glint').count(),0,'matte studio control does not mount a glass glint layer');
+    assert.equal(await timeline.locator('svg[data-mediaflow-glass-defs],#mf-clear-pill-lens,#mf-regular-menu-lens').count(),0,'no SVG glass refraction filters are injected');
+    const studioStyle=await firstPill.evaluate(node=>{
+      const pill=getComputedStyle(node),menu=getComputedStyle(node.querySelector('.mediaflow-quality-menu'));
+      return {pillBg:pill.backgroundColor,pillBorder:pill.borderTopColor,pillRadius:parseFloat(pill.borderRadius),pillBackdrop:pill.backdropFilter,pillZ:Number(pill.zIndex),menuBg:menu.backgroundColor,menuRadius:parseFloat(menu.borderRadius),menuBackdrop:menu.backdropFilter};
+    });
+    assert.doesNotMatch(studioStyle.pillBackdrop,/url\(/,'matte studio pill avoids SVG refraction');
+    assert.doesNotMatch(studioStyle.menuBackdrop,/url\(/,'matte studio quality menu avoids SVG refraction');
+    assert.match(studioStyle.pillBg,/rgba\(\s*12,\s*12,\s*15,\s*0\.9\s*\)/,'pill uses matte carbon studio surface');
+    assert.match(studioStyle.menuBg,/rgba\(\s*15,\s*15,\s*19,\s*0\.96\s*\)/,'quality menu uses matte carbon studio popover');
+    assert.ok(studioStyle.pillRadius>=6 && studioStyle.pillRadius<=9 && studioStyle.menuRadius>=6 && studioStyle.menuRadius<=10 && studioStyle.pillZ>=2147483640,'matte studio geometry and z-index are crisp');
     await timeline.mouse.move(590,490);
     await timeline.waitForFunction(()=>document.querySelector('#card-first .mediaflow-download-pill').getBoundingClientRect().width<37);
     await firstQuality.focus();
