@@ -1008,14 +1008,17 @@ test('extensionPageOnly guard blocks sender.tab on all history-sync-* routes', a
   ];
 
   assert.equal(extensionPageOnly({id: 'history-sync-test', tab: {id: 1}}), false);
+  assert.equal(extensionPageOnly({id: 'history-sync-test', tab: {id: 1}, url: 'https://example.com/watch'}), false);
+  assert.equal(extensionPageOnly({id: 'history-sync-test', tab: {id: 1}, url: 'chrome-extension://history-sync-test/src/pages/popup/overlay.html?surface=overlay'}), true);
+  assert.equal(extensionPageOnly({id: 'history-sync-test', tab: {id: 1}, url: 'chrome-extension://history-sync-test/src/pages/popup/index.html?surface=tab'}), true);
   assert.equal(extensionPageOnly({id: 'history-sync-test'}), true);
   assert.equal(extensionPageOnly({id: 'other-ext'}), false);
 
   for (const type of syncRoutes) {
     let responded = false;
-    const handled = router({type}, {id: 'history-sync-test', tab: {id: 42}}, () => { responded = true; });
-    assert.equal(handled, false, `${type} must reject sender.tab`);
-    assert.equal(responded, false, `${type} must not respond to sender.tab`);
+    const handled = router({type}, {id: 'history-sync-test', tab: {id: 42}, url: 'https://example.com/'}, () => { responded = true; });
+    assert.equal(handled, false, `${type} must reject web content script sender.tab`);
+    assert.equal(responded, false, `${type} must not respond to web content script sender.tab`);
   }
   assert.deepEqual(calls, []);
 
@@ -1025,7 +1028,18 @@ test('extensionPageOnly guard blocks sender.tab on all history-sync-* routes', a
     assert.equal(handled, true);
   });
   assert.equal(okRes.success, true);
-  assert.deepEqual(calls, ['status']);
+
+  // Extension overlay iframe / full browser tab sender succeeds.
+  const overlayRes = await new Promise(resolve => {
+    const handled = router(
+      {type: 'history-sync-get-status'},
+      {id: 'history-sync-test', tab: {id: 42}, url: 'chrome-extension://history-sync-test/src/pages/popup/overlay.html?surface=overlay'},
+      resolve
+    );
+    assert.equal(handled, true);
+  });
+  assert.equal(overlayRes.success, true);
+  assert.deepEqual(calls, ['status', 'status']);
 });
 
 test('timestamped tombstones keep newer local re-download and drop older local record', async () => {

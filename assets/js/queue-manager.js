@@ -367,9 +367,9 @@ export function installQueueManager({queueStorage, historyStorage, historyFolder
           await serial(id, async () => { const task = await taskById(id); if (isActiveStatus(task?.status)) await pause(id, true); });
         }
         const tasks = (await queueStorage.get()).tasks;
-        for (const task of tasks.filter(t => t.status === 'queued').sort((a, b) => a.createdAt - b.createdAt)) {
+        for (const task of tasks.filter(t => t.status === 'queued' && t.kind !== 'frames').sort((a, b) => a.createdAt - b.createdAt)) {
           if (profileBatch.cancelledBatches.has(task.batchId) || profileBatch.pausedBatches.has(task.batchId) || task.nextRetryAt > Date.now()) continue;
-          const recovered = tasks.filter(t => isActiveStatus(t.status) && !active.has(t.id)).length;
+          const recovered = tasks.filter(t => isActiveStatus(t.status) && t.kind !== 'frames' && !active.has(t.id)).length;
           if (recovered + [...active.values()].filter(e => !e.paused && !e.finished).length >= limit) break;
           await serial(task.id, () => active.get(task.id)?.paused || typeof task.chromeDownloadId === 'number' ? resumeNow(task.id) : start(task));
         }

@@ -3,6 +3,7 @@ import {isXPage} from '../../../../assets/js/x-media.js';
 import {isMissavPage} from '../../../../assets/js/missav-media.js';
 import {isViewportManagedSite, isStoryImageFormat, socialPlatform, socialPlatformLabel, socialPost} from '../../../../assets/js/social-media.js';
 import {IMAGE_FORMATS, isAnyImageFormat} from '../../../../assets/js/image-converter.js';
+import {SUPPORTED_FRAME_RATES} from '../../../../assets/js/frame-extractor.js';
 import {
   state,
   queuePageSize,
@@ -60,8 +61,9 @@ export function outputFormatControl(id, label = 'Save as') {
 }
 
 function renderFramesExtractorPanel() {
-  const framesMode = ['current', 'interval', 'count', 'range'].includes(state.framesMode) ? state.framesMode : 'interval';
+  const framesMode = ['fps', 'current', 'interval', 'count', 'range'].includes(state.framesMode) ? state.framesMode : 'interval';
   const framesFormat = ['png', 'jpg', 'webp'].includes(state.framesFormat) ? state.framesFormat : 'png';
+  const framesFps = SUPPORTED_FRAME_RATES.includes(Number(state.framesFps)) ? Number(state.framesFps) : 24;
   const panelOpen = Boolean(state.framesPanelOpen);
   const zipChecked = state.framesZip !== false;
   return `<div class="frames-toggle-row">
@@ -71,6 +73,7 @@ function renderFramesExtractorPanel() {
     <div class="frames-grid">
       <label class="profile-quality-label frames-field"><span>Mode</span>
         <select id="frames-mode-select" class="profile-quality-select" aria-label="Frame extraction mode">
+          <option value="fps" ${framesMode === 'fps' ? 'selected' : ''}>Full video (FPS)</option>
           <option value="current" ${framesMode === 'current' ? 'selected' : ''}>Current frame</option>
           <option value="interval" ${framesMode === 'interval' ? 'selected' : ''}>Every N sec</option>
           <option value="count" ${framesMode === 'count' ? 'selected' : ''}>Fixed count</option>
@@ -84,9 +87,14 @@ function renderFramesExtractorPanel() {
           <option value="webp" ${framesFormat === 'webp' ? 'selected' : ''}>WebP</option>
         </select>
       </label>
+      ${framesMode === 'fps' ? `<label class="profile-quality-label frames-field"><span>FPS</span>
+        <select id="frames-fps-select" class="profile-quality-select" aria-label="Frames per second">
+          ${SUPPORTED_FRAME_RATES.map(rate => `<option value="${rate}" ${framesFps === rate ? 'selected' : ''}>${rate} fps</option>`).join('')}
+        </select>
+      </label>` : ''}
       ${framesMode === 'interval' || framesMode === 'range' ? `<label class="profile-quality-label frames-field"><span>Every (sec)</span><input type="number" id="frames-interval-input" class="modern-input" min="0.25" max="3600" step="0.25" value="${escapeHtml(String(state.framesIntervalSec ?? 2))}" aria-label="Interval in seconds"></label>` : ''}
       ${framesMode === 'count' ? `<label class="profile-quality-label frames-field"><span>Frames</span><input type="number" id="frames-count-input" class="modern-input" min="1" max="300" step="1" value="${escapeHtml(String(state.framesCount ?? 10))}" aria-label="Number of frames"></label>` : ''}
-      ${framesMode === 'range' ? `<label class="profile-quality-label frames-field"><span>Start (sec)</span><input type="number" id="frames-start-input" class="modern-input" min="0" step="1" value="${escapeHtml(String(state.framesStartSec ?? 0))}" aria-label="Start time in seconds"></label><label class="profile-quality-label frames-field"><span>End (sec)</span><input type="number" id="frames-end-input" class="modern-input" min="0" step="1" value="${escapeHtml(String(state.framesEndSec ?? 30))}" aria-label="End time in seconds"></label>` : ''}
+      ${framesMode === 'range' || framesMode === 'fps' ? `<label class="profile-quality-label frames-field"><span>Start (sec)</span><input type="number" id="frames-start-input" class="modern-input" min="0" step="0.5" value="${escapeHtml(String(state.framesStartSec ?? 0))}" aria-label="Start time in seconds"></label><label class="profile-quality-label frames-field"><span>End (0 = full)</span><input type="number" id="frames-end-input" class="modern-input" min="0" step="0.5" value="${escapeHtml(String(state.framesEndSec ?? 0))}" placeholder="Full" aria-label="End time in seconds, 0 for full video"></label>` : ''}
     </div>
     <div class="frames-actions-row">
       <label class="frames-zip-label"><input type="checkbox" id="frames-zip-toggle" ${zipChecked ? 'checked' : ''}><span>Save as ZIP archive</span></label>
@@ -142,7 +150,7 @@ export function renderTaskCard(task, fallbackSpeed = 0) {
         </div>
         <span class="task-output-format">${escapeHtml(formatLabel)}</span>
         <div class="task-actions">
-          ${isActive || task.status === 'queued' ? `
+          ${(isActive || task.status === 'queued') && task.kind !== 'frames' ? `
             <button type="button" class="btn-icon-btn" data-action="pause" data-id="${escapeHtml(task.id)}" title="Pause download" aria-label="Pause download">${icon('pause')}</button>
             ${task.status === 'queued' && task.nextRetryAt > Date.now() ? `<button type="button" class="btn-icon-btn" data-action="retry" data-id="${escapeHtml(task.id)}" title="Retry now" aria-label="Retry now">${icon('rotate-cw')}</button>` : ''}
           ` : isPaused ? `
@@ -185,6 +193,61 @@ export function renderTaskCard(task, fallbackSpeed = 0) {
       </div>
     </div>
   `;
+}
+
+const FORMAT_GROUP_ORDER = Object.freeze(['mp4', 'm3u8', 'webm', 'ts', 'jpg', 'png', 'webp', 'avif', 'gif', 'bmp']);
+const FORMAT_GROUP_LABELS = Object.freeze({
+  mp4: 'MP4',
+  m3u8: 'HLS (M3U8)',
+  webm: 'WebM',
+  ts: 'MPEG-TS',
+  jpg: 'JPG',
+  png: 'PNG',
+  webp: 'WebP',
+  avif: 'AVIF',
+  gif: 'GIF',
+  bmp: 'BMP'
+});
+
+function resolutionSortScore(video) {
+  const raw = Array.isArray(video?.quality) ? video.quality[0] : video?.quality;
+  const text = String(raw || '').trim().toLowerCase();
+  if (text === '4k' || text === 'uhd') return 2160;
+  if (text === '2k' || text === 'qhd') return 1440;
+  if (text === 'fhd') return 1080;
+  if (text === 'hd') return 720;
+  const match = text.match(/\d+/);
+  return match ? Number(match[0]) : -1;
+}
+
+export function groupDetectedByFormat(videos = []) {
+  const byFormat = new Map();
+  (Array.isArray(videos) ? videos : []).forEach((video, idx) => {
+    const fmt = normalizeFormat(video?.format, video?.videoUrl);
+    let bucket = byFormat.get(fmt);
+    if (!bucket) {
+      bucket = {format: fmt, label: FORMAT_GROUP_LABELS[fmt] || fmt.toUpperCase(), items: []};
+      byFormat.set(fmt, bucket);
+    }
+    bucket.items.push({video, idx, fmt});
+  });
+  const formatRank = fmt => {
+    const pos = FORMAT_GROUP_ORDER.indexOf(fmt);
+    return pos === -1 ? FORMAT_GROUP_ORDER.length : pos;
+  };
+  const groups = [...byFormat.values()].sort(
+    (a, b) => formatRank(a.format) - formatRank(b.format) || a.format.localeCompare(b.format)
+  );
+  for (const group of groups) {
+    group.items.sort((a, b) => {
+      const scoreDiff = resolutionSortScore(b.video) - resolutionSortScore(a.video);
+      if (scoreDiff !== 0) return scoreDiff;
+      const bytesDiff = (Number(b.video?.totalBytes) || 0) - (Number(a.video?.totalBytes) || 0);
+      if (bytesDiff !== 0) return bytesDiff;
+      return a.idx - b.idx;
+    });
+  }
+  return groups;
 }
 
 function groupDetectedVideos(videos) {
@@ -299,34 +362,39 @@ function renderDetectedView(queuedUrls, {isTabSurface = false} = {}) {
         </label>
         <div class="download-format-options">${outputFormatControl('download-output-format')}<p class="download-format-hint">${escapeHtml(outputFormatHint(state.outputFormat))}</p></div>
         <div class="qualities-list">
-          ${state.detectedVideos.map((video, idx) => {
-            const isAlreadyQueued = queuedUrls.has(video.videoUrl);
-            const fmtDisplay = normalizeFormat(video.format, video.videoUrl);
-            const isImage = isImageFmt(fmtDisplay);
-            const rawQual = Array.isArray(video.quality) ? video.quality[0] : video.quality;
-            const qualDisplay = rawQual && rawQual !== 'Auto' ? rawQual : (isImage ? 'Photo' : 'Auto');
-            const badgeText = isImage ? fmtDisplay.toUpperCase() : fmtDisplay;
-            const actionFormat = isImage
-              ? fmtDisplay.toUpperCase()
-              : (state.outputFormat === 'mp4' ? (fmtDisplay === 'webm' ? 'WebM' : 'MP4') : state.outputFormat === 'ts' ? 'TS' : state.outputFormat === 'webm' ? 'WebM' : state.outputFormat === 'audio' ? 'Audio' : '');
-            const heading = isViewportManagedSite(video.site) && (!idx || state.detectedVideos[idx - 1].pageUrl !== video.pageUrl)
-              ? `<div class="x-video-heading" data-video-page="${escapeHtml(video.pageUrl)}" ${video.site === 'x' ? `data-x-video-page="${escapeHtml(video.pageUrl)}"` : ''}><span title="${escapeHtml(video.title)}">${escapeHtml(video.title || (isImage ? 'Story' : 'Video'))}</span>${downloadedLabel(video.pageUrl, video.videoUrl)}</div>`
-              : '';
-
-            return `
-              ${heading}
-              <div class="quality-row">
-                <div class="quality-info">
-                  <span class="quality-badge">${escapeHtml(qualDisplay)}</span>
-                  <span class="format-badge">${escapeHtml(badgeText)}</span>
-                  ${video.totalBytes > 0 ? `<span class="size-badge">${escapeHtml(formatBytes(video.totalBytes))}</span>` : ''}
-                </div>
-                <button type="button" class="btn-download-action" data-download-index="${idx}" ${isAlreadyQueued ? 'disabled' : ''}>
-                  ${isAlreadyQueued ? icon('check') + ' In Queue' : icon('download') + ' ' + t('popupActionDownload') + (actionFormat ? ' ' + actionFormat : '')}
-                </button>
+          ${groupDetectedByFormat(state.detectedVideos).map(group => `
+            <section class="quality-format-group" data-format-group="${escapeHtml(group.format)}" aria-label="${escapeHtml(group.label)} qualities">
+              <div class="quality-format-heading">
+                <span class="quality-format-title">${escapeHtml(group.label)}</span>
+                <span class="quality-format-count">${group.items.length} ${group.items.length === 1 ? 'option' : 'options'}</span>
               </div>
-            `;
-          }).join('')}
+              <div class="quality-format-rows">
+                ${group.items.map(({video, idx, fmt: fmtDisplay}) => {
+                  const isAlreadyQueued = queuedUrls.has(video.videoUrl);
+                  const isImage = isImageFmt(fmtDisplay);
+                  const rawQual = Array.isArray(video.quality) ? video.quality[0] : video.quality;
+                  const rawText = rawQual && rawQual !== 'Auto' ? String(rawQual).trim() : (isImage ? 'Photo' : 'Auto');
+                  const qualDisplay = /^\d+$/.test(rawText) && Number(rawText) >= 100 ? `${rawText}p` : rawText;
+                  const badgeText = fmtDisplay.toUpperCase();
+                  const actionFormat = isImage
+                    ? fmtDisplay.toUpperCase()
+                    : (state.outputFormat === 'mp4' ? (fmtDisplay === 'webm' ? 'WebM' : 'MP4') : state.outputFormat === 'ts' ? 'TS' : state.outputFormat === 'webm' ? 'WebM' : state.outputFormat === 'audio' ? 'Audio' : '');
+                  return `
+                    <div class="quality-row">
+                      <div class="quality-info">
+                        <span class="quality-badge">${escapeHtml(qualDisplay)}</span>
+                        <span class="format-badge">${escapeHtml(badgeText)}</span>
+                        ${video.totalBytes > 0 ? `<span class="size-badge">${escapeHtml(formatBytes(video.totalBytes))}</span>` : ''}
+                      </div>
+                      <button type="button" class="btn-download-action" data-download-index="${idx}" ${isAlreadyQueued ? 'disabled' : ''}>
+                        ${isAlreadyQueued ? icon('check') + ' In Queue' : icon('download') + ' ' + t('popupActionDownload') + (actionFormat ? ' ' + actionFormat : '')}
+                      </button>
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </section>
+          `).join('')}
         </div>
         ${hasVideoItem ? renderFramesExtractorPanel() : ''}
         `}

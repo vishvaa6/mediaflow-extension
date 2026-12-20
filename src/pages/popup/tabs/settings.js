@@ -97,6 +97,14 @@ function renderSyncStatus() {
   return '<div class="setting-sync-status" role="status">Local browser storage only. Enable sync to link Firebase or a sync server.</div>';
 }
 
+function getExtensionVersion() {
+  try {
+    return globalThis.chrome?.runtime?.getManifest?.()?.version || '1.3.0';
+  } catch {
+    return '1.3.0';
+  }
+}
+
 export function renderSettingsTab() {
   const imageFormat = IMAGE_FORMATS.includes(state.imageOutputFormat) ? state.imageOutputFormat : 'original';
   const imageQualityPct = Math.max(60, Math.min(100, Math.round((Number(state.imageQuality) || 0.92) * 100)));
@@ -104,7 +112,7 @@ export function renderSettingsTab() {
   const orgTemplate = state.fileOrgTemplate || FILE_ORG_PRESET_TEMPLATES[orgPreset] || '{creator}/{title}';
   const orgPreview = previewOrganizedPath(orgTemplate, state.downloadSubdir || '');
 
-  return `<div class="view-heading"><div><h1>Settings</h1><p>Choose how your videos are saved. Changes save automatically.</p></div><span class="settings-version">v${escapeHtml(chrome.runtime.getManifest?.()?.version || '1.3.0')}</span></div>
+  return `<div class="view-heading"><div><h1>Settings</h1><p>Choose how your videos are saved. Changes save automatically.</p></div><span class="settings-version">v${escapeHtml(getExtensionVersion())}</span></div>
     <div class="settings-group">
       <section class="settings-section" aria-labelledby="settings-downloads-title"><div class="settings-section-heading">${icon('download')}<h2 id="settings-downloads-title">Download behavior</h2></div>
         <div class="settings-panel">

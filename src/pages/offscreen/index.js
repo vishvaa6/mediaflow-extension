@@ -131,34 +131,70 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
   if (message.type === 'extract-video-frames') {
     (async () => {
       let tempSourceBlobUrl = null;
+      let headerRuleId = 0;
       try {
         let sourceUrl = message.blobUrl || '';
         if (!sourceUrl && message.url) {
+          if (/\.m3u8(?:[?#]|$)/i.test(message.url)) {
+            throw Error('Frame extraction requires a direct MP4/WebM video URL (HLS/M3U8 playlists are not supported).');
+          }
+          if (message.headers && typeof message.headers === 'object') {
+            try {
+              const rule = await chrome.runtime.sendMessage({type: 'mf-header-add', url: message.url, headers: message.headers});
+              if (rule?.success && rule.result) headerRuleId = rule.result;
+            } catch {}
+          }
           try {
             const response = await fetch(message.url, {credentials: 'include'});
             if (response.ok) {
-              const contentType = response.headers.get('Content-Type') || 'video/mp4';
+              const contentType = String(response.headers.get('Content-Type') || 'video/mp4');
+              if (/mpegurl|x-mpegurl/i.test(contentType)) {
+                throw Error('Frame extraction requires a direct MP4/WebM video URL (HLS/M3U8 playlists are not supported).');
+              }
+              if (/^text\/html\b/i.test(contentType)) {
+                throw Error('Video URL returned an HTML page instead of a playable video.');
+              }
               const blob = new Blob([await response.arrayBuffer()], {type: contentType});
               tempSourceBlobUrl = URL.createObjectURL(blob);
               sourceUrl = tempSourceBlobUrl;
             }
-          } catch {}
+          } catch (fetchErr) {
+            if (/HLS\/M3U8|HTML page/i.test(fetchErr?.message || '')) throw fetchErr;
+          }
           if (!sourceUrl) sourceUrl = message.url;
         }
         if (!sourceUrl) throw Error('Missing video URL for frame extraction');
         const packageAsZip = message.packageAsZip !== false;
+        const mode = message.mode || 'interval';
+        let lastProgressSent = 0;
+        const reportProgress = ({index, total}) => {
+          if (!message.taskId || !total) return;
+          const now = Date.now();
+          if (index > 1 && index < total && now - lastProgressSent < 150) return;
+          lastProgressSent = now;
+          const progress = Math.max(0, Math.min(100, Math.round((index / total) * 100)));
+          chrome.runtime.sendMessage({
+            type: 'extract-video-frames-progress',
+            taskId: message.taskId,
+            index,
+            total,
+            progress
+          }).catch(() => {});
+        };
         const result = await extractVideoFrames({
           blobUrl: sourceUrl,
-          mode: message.mode || 'interval',
+          mode,
           intervalSec: message.intervalSec ?? 2,
           frameCount: message.frameCount ?? 10,
+          fps: message.fps ?? 24,
           startSec: message.startSec ?? 0,
           endSec: message.endSec ?? 0,
           format: message.format || 'png',
           quality: message.quality ?? 0.92,
-          maxFrames: message.maxFrames ?? 300,
+          maxFrames: message.maxFrames ?? (mode === 'fps' ? 3600 : 300),
           packageAsZip,
-          baseName: message.baseName || 'frame'
+          baseName: message.baseName || 'frame',
+          onProgress: reportProgress
         });
         if (packageAsZip) {
           const zipBlobUrl = trackBlob(result.zipBlob);
@@ -184,6 +220,9 @@ chrome.runtime.onMessage.addListener((message, sender, respond) => {
       } catch (error) {
         respond({ok: false, error: error?.message || String(error)});
       } finally {
+        if (headerRuleId) {
+          chrome.runtime.sendMessage({type: 'mf-header-release', id: headerRuleId}).catch(() => {});
+        }
         if (tempSourceBlobUrl) {
           try { URL.revokeObjectURL(tempSourceBlobUrl); } catch {}
         }

@@ -22,7 +22,7 @@ import {
   parseImportedHistory
 } from '../src/pages/popup/tabs/history.js';
 import {createPopupSurface} from '../assets/js/popup-surface.js';
-import {buildQueueRoutes} from '../assets/js/message-router.js';
+import {buildQueueRoutes, createMessageRouter} from '../assets/js/message-router.js';
 import {rangeHint} from '../assets/js/profile-selection.js';
 import {profileSelectionModeLabel} from '../src/pages/popup/state.js';
 
@@ -477,6 +477,102 @@ test('rangeHint, profileSelectionModeLabel, Library tab UX markup, and open-medi
     assert.deepEqual(updatedTabs[0].patch, {
       url: 'chrome-extension://ext-lib-test/src/pages/popup/index.html?surface=tab&tab=profile',
       active: true
+    });
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('groupDetectedByFormat organizes detected qualities by format and descending resolution while preserving download indices', async () => {
+  const {groupDetectedByFormat, renderVideoQueueTab} = await import('../src/pages/popup/tabs/queue.js');
+  const {state} = await import('../src/pages/popup/state.js');
+
+  const sample = [
+    {videoUrl: 'https://cdn.test/240.m3u8', format: 'm3u8', quality: '240'},
+    {videoUrl: 'https://cdn.test/240.mp4', format: 'mp4', quality: '240', totalBytes: 500_000},
+    {videoUrl: 'https://cdn.test/720.mp4', format: 'mp4', quality: '720', totalBytes: 2_000_000},
+    {videoUrl: 'https://cdn.test/480.m3u8', format: 'm3u8', quality: '480'},
+    {videoUrl: 'https://cdn.test/auto.webm', format: 'webm', quality: 'Auto'},
+    {videoUrl: 'https://cdn.test/480-sm.mp4', format: 'mp4', quality: '480', totalBytes: 800_000},
+    {videoUrl: 'https://cdn.test/480-lg.mp4', format: 'mp4', quality: '480', totalBytes: 1_200_000}
+  ];
+
+  const grouped = groupDetectedByFormat(sample);
+  assert.deepEqual(grouped.map(g => g.format), ['mp4', 'm3u8', 'webm']);
+  assert.deepEqual(grouped[0].items.map(i => [i.video.quality, i.idx]), [['720', 2], ['480', 6], ['480', 5], ['240', 1]]);
+  assert.deepEqual(grouped[1].items.map(i => [i.video.quality, i.idx]), [['480', 3], ['240', 0]]);
+  assert.deepEqual(grouped[2].items.map(i => [i.video.quality, i.idx]), [['Auto', 4]]);
+
+  const prevDetected = state.detectedVideos;
+  const prevUrl = state.activePageUrl;
+  const prevView = state.downloadView;
+  try {
+    state.detectedVideos = sample;
+    state.activePageUrl = 'https://video.example.test/watch/1';
+    state.downloadView = 'detected';
+    const html = renderVideoQueueTab();
+    assert.match(html, /data-format-group="mp4"/);
+    assert.match(html, /data-format-group="m3u8"/);
+    assert.match(html, /data-format-group="webm"/);
+    assert.ok(html.indexOf('data-format-group="mp4"') < html.indexOf('data-format-group="m3u8"'));
+    assert.ok(html.indexOf('data-format-group="m3u8"') < html.indexOf('data-format-group="webm"'));
+    assert.ok(html.indexOf('>720p<') < html.indexOf('>480p<'));
+    assert.match(html, /data-download-index="2"/);
+  } finally {
+    state.detectedVideos = prevDetected;
+    state.activePageUrl = prevUrl;
+    state.downloadView = prevView;
+  }
+});
+
+test('extract-video-frames progress shows live bar, frame counts, and status labels in the download queue', async () => {
+  const {taskStatusLabel, taskProgressNumsHtml} = await import('../src/pages/popup/format.js');
+  const {renderTaskCard} = await import('../src/pages/popup/tabs/queue.js');
+
+  const extracting = {
+    id: 'frames-1',
+    kind: 'frames',
+    fileName: 'Demo (Frames)',
+    status: 'downloading',
+    phase: 'extracting',
+    progress: 50,
+    finishNum: 12,
+    targetSegment: 24,
+    format: 'zip',
+    outputFormat: 'source'
+  };
+  assert.equal(taskStatusLabel(extracting), 'Extracting frames…');
+  assert.match(taskProgressNumsHtml(extracting), /50%/);
+  assert.match(taskProgressNumsHtml(extracting), /12\/24 frames/);
+  const cardHtml = renderTaskCard(extracting);
+  assert.match(cardHtml, /aria-valuenow="50"/);
+  assert.doesNotMatch(cardHtml, /data-action="pause"/);
+  assert.equal(taskStatusLabel({...extracting, phase: 'saving'}), 'Saving frames…');
+
+  const updates = [];
+  const prevChrome = globalThis.chrome;
+  globalThis.chrome = {runtime: {id: 'frames-test'}};
+  try {
+    const routes = buildQueueRoutes({
+      queueStorage: {updateTask: async (id, patch) => updates.push({id, patch})}
+    });
+    const router = createMessageRouter(routes);
+    let reply;
+    router(
+      {type: 'extract-video-frames-progress', taskId: 'frames-1', index: 24, total: 24, progress: 100},
+      {id: 'frames-test'},
+      res => { reply = res; }
+    );
+    await new Promise(resolve => setTimeout(resolve, 0));
+    assert.equal(reply.success, true);
+    assert.equal(updates.length, 1);
+    assert.equal(updates[0].id, 'frames-1');
+    assert.deepEqual(updates[0].patch, {
+      progress: 100,
+      finishNum: 24,
+      targetSegment: 24,
+      phase: 'saving',
+      status: 'downloading'
     });
   } finally {
     globalThis.chrome = prevChrome;

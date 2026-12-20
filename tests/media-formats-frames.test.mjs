@@ -10,7 +10,12 @@ import {
   resolveImageMime,
   encodeBmp24
 } from '../assets/js/image-converter.js';
-import {planFrameTimestamps} from '../assets/js/frame-extractor.js';
+import {
+  SUPPORTED_FRAME_RATES,
+  FULL_VIDEO_MAX_FRAMES,
+  normalizeFrameRate,
+  planFrameTimestamps
+} from '../assets/js/frame-extractor.js';
 import {
   FILE_ORG_PRESET_TEMPLATES,
   FILE_ORG_TOKENS,
@@ -121,6 +126,17 @@ test('planFrameTimestamps handles current, interval, count, range, dedupe, and m
   assert.equal(planFrameTimestamps({duration: 1000, mode: 'interval', intervalSec: 0.5, maxFrames: 12}).length, 12);
   assert.deepEqual(planFrameTimestamps({duration: 0, mode: 'interval'}), []);
   assert.deepEqual(planFrameTimestamps({duration: 0, mode: 'current'}), [0]);
+
+  // Full video & range FPS mode across supported frame rates
+  assert.deepEqual(SUPPORTED_FRAME_RATES, [1, 2, 5, 10, 15, 24, 25, 30, 60]);
+  assert.equal(normalizeFrameRate(24), 24);
+  assert.equal(normalizeFrameRate(0), 24);
+  assert.equal(normalizeFrameRate(120), 60);
+  assert.equal(normalizeFrameRate(0.1), 0.5);
+  assert.deepEqual(planFrameTimestamps({duration: 2, mode: 'fps', fps: 2}), [0, 0.5, 1, 1.5, 2]);
+  assert.deepEqual(planFrameTimestamps({duration: 10, mode: 'fps', fps: 2, startSec: 3, endSec: 5}), [3, 3.5, 4, 4.5, 5]);
+  assert.equal(planFrameTimestamps({duration: 10, mode: 'fps', fps: 24}).length, 241);
+  assert.equal(planFrameTimestamps({duration: 200, mode: 'fps', fps: 30}).length, FULL_VIDEO_MAX_FRAMES);
 });
 
 test('file-organizer resolves presets, expands tokens, blocks traversal, and sanitizes Windows names', () => {

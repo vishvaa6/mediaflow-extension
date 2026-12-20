@@ -1,6 +1,16 @@
 import {resolveImageMime} from './image-converter.js';
 import {buildZipBytes} from './zip-writer.js';
 
+export const SUPPORTED_FRAME_RATES = Object.freeze([1, 2, 5, 10, 15, 24, 25, 30, 60]);
+export const DEFAULT_MAX_FRAMES = 300;
+export const FULL_VIDEO_MAX_FRAMES = 3600;
+
+export function normalizeFrameRate(fps) {
+  const num = Number(fps);
+  if (!Number.isFinite(num) || num <= 0) return 24;
+  return Math.max(0.5, Math.min(60, Math.round(num * 100) / 100));
+}
+
 function roundMs(value) {
   return Math.round(value * 1000) / 1000;
 }
@@ -10,12 +20,14 @@ export function planFrameTimestamps({
   mode = 'interval',
   intervalSec = 2,
   frameCount = 10,
+  fps = 24,
   startSec = 0,
   endSec = 0,
-  maxFrames = 300
+  maxFrames
 } = {}) {
   const dur = Number(duration);
-  const cap = Math.max(1, Math.floor(Number(maxFrames) || 300));
+  const defaultCap = mode === 'fps' ? FULL_VIDEO_MAX_FRAMES : DEFAULT_MAX_FRAMES;
+  const cap = Math.max(1, Math.floor(Number(maxFrames) || defaultCap));
   if (!Number.isFinite(dur) || dur <= 0) {
     return mode === 'current' ? [0] : [];
   }
@@ -33,6 +45,14 @@ export function planFrameTimestamps({
 
   if (mode === 'current') {
     add(start);
+  } else if (mode === 'fps') {
+    const rate = normalizeFrameRate(fps);
+    for (let i = 0; unique.size < cap; i++) {
+      const t = start + i / rate;
+      if (t > end + 1e-6) break;
+      add(t);
+    }
+    if (!unique.size) add(start);
   } else if (mode === 'count') {
     const count = Math.max(1, Math.min(cap, Math.floor(Number(frameCount) || 10)));
     if (count === 1 || end <= start) {
@@ -147,11 +167,12 @@ export async function extractVideoFrames({
   mode = 'interval',
   intervalSec = 2,
   frameCount = 10,
+  fps = 24,
   startSec = 0,
   endSec = 0,
   format = 'png',
   quality = 0.92,
-  maxFrames = 300,
+  maxFrames,
   packageAsZip = true,
   baseName = 'frame',
   onProgress
@@ -177,14 +198,16 @@ export async function extractVideoFrames({
     if (video.readyState < 1) {
       await waitForEvent(video, 'loadedmetadata', 20000);
     }
+    const effectiveMaxFrames = maxFrames ?? (mode === 'fps' ? FULL_VIDEO_MAX_FRAMES : DEFAULT_MAX_FRAMES);
     const timestamps = planFrameTimestamps({
       duration: video.duration,
       mode,
       intervalSec,
       frameCount,
+      fps,
       startSec,
       endSec,
-      maxFrames
+      maxFrames: effectiveMaxFrames
     });
     if (!timestamps.length) throw Error('No frame timestamps could be planned for this video');
 

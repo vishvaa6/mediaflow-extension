@@ -191,6 +191,9 @@ export function taskStatusLabel(task, now = Date.now()) {
     }
     return `Retrying…${attemptText}`;
   }
+  if (task.kind === 'frames' && task.status === 'downloading') {
+    return task.phase === 'saving' ? 'Saving frames…' : 'Extracting frames…';
+  }
   if (task.status === 'downloading' && task.phase === 'downloading-mp4') return 'Downloading + MP4';
   if (task.status === 'queued' && task.nextRetryAt > now) return `Retry ${task.retryCount} · waiting`;
   if (task.status === 'paused' || task.status === 'queued' || task.status === 'error') return task.status;
@@ -241,7 +244,7 @@ export function taskProgressNumsHtml(task, {fallbackSpeed = 0} = {}) {
   const etaHtml = taskEtaHtml(task, {fallbackSpeed});
   return `
     <span class="task-progress-percent">${progress}%</span>
-    ${task.targetSegment > 1 ? `<span>${task.finishNum || 0}/${task.targetSegment} segments</span>` : ''}
+    ${task.targetSegment > 1 ? `<span>${task.finishNum || 0}/${task.targetSegment} ${task.kind === 'frames' ? 'frames' : 'segments'}</span>` : ''}
     ${sizeText ? `<span class="task-size-label">${escapeHtml(sizeText)}</span>` : ''}
     ${isDownloading && !task.isFileDownloading && speed ? `<span class="task-speed-badge">${icon('zap')} ${escapeHtml(speed)}</span>` : ''}
     ${etaHtml}

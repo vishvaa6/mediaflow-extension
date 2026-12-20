@@ -111,6 +111,7 @@ async function saveHistorySyncFromForm(scroll) {
   requestRender();
   try {
     await saveHistorySyncConfig(scroll, {
+      enabled: !state.historySyncConfigured ? true : undefined,
       urlDraft,
       tokenDraft,
       syncIntervalMinutes: state.historySyncIntervalMinutes,
@@ -320,18 +321,42 @@ async function saveFileOrgConfig({preset = state.fileOrgPreset, template = state
 
 async function extractFramesFromActiveVideo(btn) {
   if (state.framesBusy) return;
-  const idx = btn?.dataset?.videoIndex != null ? Number(btn.dataset.videoIndex) : 0;
-  const video = state.detectedVideos[Number.isFinite(idx) ? idx : 0] || state.detectedVideos[0];
+  const isDirectVideo = item => {
+    if (!item?.videoUrl) return false;
+    const fmt = normalizeFormat(item.format, item.videoUrl);
+    return !isStoryImageFormat(fmt) && !ALL_IMAGE_EXT_SET.has(fmt) && fmt !== 'm3u8';
+  };
+  const explicitIdx = btn?.dataset?.videoIndex != null ? Number(btn.dataset.videoIndex) : NaN;
+  const explicitVideo = Number.isFinite(explicitIdx) ? state.detectedVideos[explicitIdx] : null;
+  const video = (explicitVideo && isDirectVideo(explicitVideo))
+    ? explicitVideo
+    : state.detectedVideos.find(isDirectVideo) || explicitVideo || state.detectedVideos[0];
   if (!video?.videoUrl) {
     state.framesStatus = 'No detected video available for frame extraction.';
     showToast(state.framesStatus, 'error');
     requestRender();
     return;
   }
+  const selectedFmt = normalizeFormat(video.format, video.videoUrl);
+  if (isStoryImageFormat(selectedFmt) || ALL_IMAGE_EXT_SET.has(selectedFmt)) {
+    state.framesStatus = 'Frame extraction works on videos, not photo items.';
+    showToast(state.framesStatus, 'error');
+    requestRender();
+    return;
+  }
+  if (selectedFmt === 'm3u8') {
+    state.framesStatus = 'Frame extraction requires a direct MP4/WebM source (select a non-HLS video).';
+    showToast(state.framesStatus, 'error');
+    requestRender();
+    return;
+  }
   state.framesBusy = true;
   state.framesStatus = 'Extracting frames…';
+  state.downloadView = 'queue';
   requestRender();
   try {
+    const mode = ['fps', 'current', 'interval', 'count', 'range'].includes(state.framesMode) ? state.framesMode : 'interval';
+    const useRange = mode === 'range' || mode === 'fps';
     const payload = {
       type: 'extract-video-frames',
       url: video.videoUrl,
@@ -339,11 +364,13 @@ async function extractFramesFromActiveVideo(btn) {
       headers: mediaHeaders(video.headers, state.activePageUrl),
       title: state.customFilename || video.title || state.activePageTitle || 'video',
       baseName: cleanFileName(state.customFilename || video.title || state.activePageTitle || 'frame', false),
-      mode: ['current', 'interval', 'count', 'range'].includes(state.framesMode) ? state.framesMode : 'interval',
+      mode,
       intervalSec: Math.max(0.1, Number(state.framesIntervalSec) || 2),
       frameCount: Math.max(1, Math.min(300, Math.round(Number(state.framesCount) || 10))),
-      startSec: Math.max(0, Number(state.framesStartSec) || 0),
-      endSec: Math.max(0, Number(state.framesEndSec) || 0),
+      fps: Math.max(0.5, Math.min(60, Number(state.framesFps) || 24)),
+      startSec: useRange ? Math.max(0, Number(state.framesStartSec) || 0) : 0,
+      endSec: useRange ? Math.max(0, Number(state.framesEndSec) || 0) : 0,
+      maxFrames: mode === 'fps' ? 3600 : 300,
       format: ['png', 'jpg', 'webp'].includes(state.framesFormat) ? state.framesFormat : 'png',
       quality: state.imageQuality,
       packageAsZip: state.framesZip !== false
@@ -743,8 +770,13 @@ function bindVideoQueueEvents(scroll) {
       return;
     }
     if (event.target.matches('#frames-mode-select')) {
-      state.framesMode = ['current', 'interval', 'count', 'range'].includes(event.target.value) ? event.target.value : 'interval';
+      state.framesMode = ['fps', 'current', 'interval', 'count', 'range'].includes(event.target.value) ? event.target.value : 'interval';
       requestRender();
+      return;
+    }
+    if (event.target.matches('#frames-fps-select')) {
+      const fps = Number(event.target.value);
+      state.framesFps = Number.isFinite(fps) && fps >= 0.5 && fps <= 60 ? fps : 24;
       return;
     }
     if (event.target.matches('#frames-format-select')) {

@@ -7,7 +7,15 @@ import {isSocialPage, socialPlatform} from './social-media.js';
 
 export const sameExtension = sender => !sender?.id || sender.id === chrome.runtime.id;
 
-export const extensionPageOnly = sender => sameExtension(sender) && !sender?.tab;
+export function extensionPageOnly(sender) {
+  if (!sameExtension(sender)) return false;
+  if (!sender?.tab) return true;
+  const senderUrl = typeof sender.url === 'string' ? sender.url : '';
+  if (!senderUrl) return false;
+  const popupPrefix = chrome.runtime?.getURL?.('src/pages/popup/')
+    || (chrome.runtime?.id ? `chrome-extension://${chrome.runtime.id}/src/pages/popup/` : '');
+  return Boolean(popupPrefix && senderUrl.startsWith(popupPrefix));
+}
 
 export function offscreenOnly(sender) {
   const prefix = chrome.runtime?.getURL?.('src/pages/offscreen/');
@@ -485,87 +493,167 @@ export function buildQueueRoutes({
       if (!result?.ok) throw Error(result?.error || 'Unable to read video thumbnail');
       return result.metadata;
     },
+    'extract-video-frames-progress': {
+      guard: sameExtension,
+      sync: true,
+      handle: message => {
+        const taskId = typeof message.taskId === 'string' ? message.taskId : '';
+        const total = Math.max(0, Math.round(Number(message.total) || 0));
+        const index = Math.max(0, Math.min(total || Number.MAX_SAFE_INTEGER, Math.round(Number(message.index) || 0)));
+        const progress = Math.max(0, Math.min(100, Math.round(Number(message.progress) || (total ? (index / total) * 100 : 0))));
+        if (taskId && typeof queueStorage?.updateTask === 'function') {
+          Promise.resolve(queueStorage.updateTask(taskId, {
+            progress,
+            finishNum: index,
+            targetSegment: total,
+            phase: total > 0 && index >= total ? 'saving' : 'extracting',
+            status: 'downloading'
+          })).catch(() => {});
+        }
+        return {success: true};
+      }
+    },
     'extract-video-frames': {
       guard: sameExtension,
       handle: async message => {
-        await offscreen.ensureOffscreen();
-        const result = await chrome.runtime.sendMessage({
-          type: 'extract-video-frames',
-          ...message
-        });
-        if (!result?.ok) throw Error(result?.error || 'Frame extraction failed');
-
-        const settings = await settingsStorage?.get?.().catch(() => ({})) || {};
-        const downloadSubdir = settings.downloadSubdir || '';
-        const useChannelFolder = settings.useChannelFolder !== false;
-        const tpl = resolveOrgTemplate(settings.fileOrgPreset || 'creator', settings.fileOrgTemplate);
-        const creator = message.creator || '';
+        const taskId = message.taskId || `frames-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
         const title = message.title || message.baseName || 'frame';
-        const platform = message.platform || detectPlatformName(message.pageUrl || message.url || '');
-        const revokeUrls = [];
-        let savedCount = 0;
-
-        const downloadBlobUrl = async (blobUrl, filename) => {
-          await new Promise((resolve, reject) => {
-            try {
-              const maybePromise = chrome.downloads.download(
-                {url: blobUrl, filename, saveAs: false, conflictAction: 'uniquify'},
-                id => {
-                  const err = chrome.runtime?.lastError;
-                  if (err || typeof id !== 'number') reject(Error(err?.message || 'Unable to save extracted frames'));
-                  else resolve(id);
-                }
-              );
-              if (maybePromise && typeof maybePromise.then === 'function') {
-                maybePromise.then(resolve, reject);
-              }
-            } catch (error) {
-              reject(error);
-            }
-          });
+        const frameFmt = message.packageAsZip !== false ? 'zip' : String(message.format || 'png').replace(/^\./, '').toLowerCase();
+        const framesTask = {
+          id: taskId,
+          kind: 'frames',
+          url: message.url || '',
+          pageUrl: message.pageUrl || message.url || '',
+          format: frameFmt,
+          outputFormat: 'source',
+          fileName: `${title} (Frames)`,
+          title: `${title} (Frames)`,
+          status: 'downloading',
+          phase: 'extracting',
+          progress: 0,
+          finishNum: 0,
+          targetSegment: 0,
+          errorNum: 0,
+          retryCount: 0,
+          createdAt: Date.now()
         };
-
+        if (typeof queueStorage?.set === 'function') {
+          await queueStorage.set(current => ({
+            tasks: [...(Array.isArray(current?.tasks) ? current.tasks : []).filter(t => t?.id !== taskId), framesTask]
+          })).catch(() => {});
+        }
         try {
-          if (result.zipBlobUrl) {
-            revokeUrls.push(result.zipBlobUrl);
-            const basePath = buildOrganizedPath(
-              tpl,
-              {platform, creator, title: `${title}-frames`, mediaType: 'Frames', format: 'zip', pageUrl: message.pageUrl || message.url || ''},
-              {downloadSubdir, useChannelFolder}
-            );
-            await downloadBlobUrl(result.zipBlobUrl, `${basePath}.zip`);
-            savedCount = 1;
-            return {
-              count: Number(result.count) || 0,
-              savedCount,
-              mode: 'zip'
-            };
-          }
-          const files = Array.isArray(result.files) ? result.files : [];
-          for (let i = 0; i < files.length; i++) {
-            const file = files[i];
-            if (!file?.blobUrl) continue;
-            revokeUrls.push(file.blobUrl);
-            const ext = String(file.ext || message.format || 'png').replace(/^\./, '').toLowerCase();
-            const stem = String(file.name || `${title}-${String(i + 1).padStart(3, '0')}`).replace(/\.(?:png|jpe?g|webp|avif|bmp)$/i, '');
-            const basePath = buildOrganizedPath(
-              tpl,
-              {platform, creator, title: stem, mediaType: 'Frames', format: ext, pageUrl: message.pageUrl || message.url || ''},
-              {downloadSubdir, useChannelFolder}
-            );
-            const finalPath = /(?:^|\/)Frames\//i.test(basePath) ? basePath : (downloadSubdir ? `${downloadSubdir}/Frames/${basePath.slice(downloadSubdir.length + 1)}` : `Frames/${basePath}`);
-            await downloadBlobUrl(file.blobUrl, `${finalPath}.${ext}`);
-            savedCount++;
-          }
-          return {
-            count: Number(result.count) || savedCount,
-            savedCount,
-            mode: 'files'
+          await offscreen.ensureOffscreen();
+          const result = await chrome.runtime.sendMessage({
+            type: 'extract-video-frames',
+            ...message,
+            taskId
+          });
+          if (!result?.ok) throw Error(result?.error || 'Frame extraction failed');
+
+          const settings = await settingsStorage?.get?.().catch(() => ({})) || {};
+          const downloadSubdir = settings.downloadSubdir || '';
+          const useChannelFolder = settings.useChannelFolder !== false;
+          const tpl = resolveOrgTemplate(settings.fileOrgPreset || 'creator', settings.fileOrgTemplate);
+          const creator = message.creator || '';
+          const platform = message.platform || detectPlatformName(message.pageUrl || message.url || '');
+          const revokeUrls = [];
+          let savedCount = 0;
+          let succeeded = false;
+
+          const downloadBlobUrl = async (blobUrl, filename) => {
+            await new Promise((resolve, reject) => {
+              try {
+                const maybePromise = chrome.downloads.download(
+                  {url: blobUrl, filename, saveAs: false, conflictAction: 'uniquify'},
+                  id => {
+                    const err = chrome.runtime?.lastError;
+                    if (err || typeof id !== 'number') reject(Error(err?.message || 'Unable to save extracted frames'));
+                    else resolve(id);
+                  }
+                );
+                if (maybePromise && typeof maybePromise.then === 'function') {
+                  maybePromise.then(resolve, reject);
+                }
+              } catch (error) {
+                reject(error);
+              }
+            });
           };
-        } finally {
-          for (const blobUrl of revokeUrls) {
-            Promise.resolve(chrome.runtime?.sendMessage?.({type: 'revoke-blob-url', blobUrl})).catch(() => {});
+
+          try {
+            if (typeof queueStorage?.updateTask === 'function') {
+              await queueStorage.updateTask(taskId, {phase: 'saving', progress: 100}).catch(() => {});
+            }
+            if (result.zipBlobUrl) {
+              revokeUrls.push(result.zipBlobUrl);
+              const basePath = buildOrganizedPath(
+                tpl,
+                {platform, creator, title: `${title}-frames`, mediaType: 'Frames', format: 'zip', pageUrl: message.pageUrl || message.url || ''},
+                {downloadSubdir, useChannelFolder}
+              );
+              await downloadBlobUrl(result.zipBlobUrl, `${basePath}.zip`);
+              savedCount = 1;
+              succeeded = true;
+              if (typeof queueStorage?.removeTask === 'function') {
+                await queueStorage.removeTask(taskId).catch(() => {});
+              }
+              return {
+                count: Number(result.count) || 0,
+                savedCount,
+                mode: 'zip',
+                taskId
+              };
+            }
+            const cleanSubdir = String(downloadSubdir || '').replace(/\\/g, '/').replace(/^\/+|\/+$/g, '');
+            const files = Array.isArray(result.files) ? result.files : [];
+            for (let i = 0; i < files.length; i++) {
+              const file = files[i];
+              if (!file?.blobUrl) continue;
+              revokeUrls.push(file.blobUrl);
+              const ext = String(file.ext || message.format || 'png').replace(/^\./, '').toLowerCase();
+              const stem = String(file.name || `${title}-${String(i + 1).padStart(3, '0')}`).replace(/\.(?:png|jpe?g|webp|avif|bmp)$/i, '');
+              const basePath = buildOrganizedPath(
+                tpl,
+                {platform, creator, title: stem, mediaType: 'Frames', format: ext, pageUrl: message.pageUrl || message.url || ''},
+                {downloadSubdir, useChannelFolder}
+              );
+              const finalPath = /(?:^|\/)Frames\//i.test(basePath)
+                ? basePath
+                : (cleanSubdir && basePath.startsWith(cleanSubdir + '/')
+                  ? `${cleanSubdir}/Frames/${basePath.slice(cleanSubdir.length + 1)}`
+                  : `Frames/${basePath}`);
+              await downloadBlobUrl(file.blobUrl, `${finalPath}.${ext}`);
+              savedCount++;
+            }
+            succeeded = true;
+            if (typeof queueStorage?.removeTask === 'function') {
+              await queueStorage.removeTask(taskId).catch(() => {});
+            }
+            return {
+              count: Number(result.count) || savedCount,
+              savedCount,
+              mode: 'files',
+              taskId
+            };
+          } finally {
+            // Only revoke immediately on failure; successful saves rely on offscreen's
+            // TTL so chrome.downloads can finish reading the blob URL without aborting.
+            if (!succeeded) {
+              for (const blobUrl of revokeUrls) {
+                Promise.resolve(chrome.runtime?.sendMessage?.({type: 'revoke-blob-url', blobUrl})).catch(() => {});
+              }
+            }
           }
+        } catch (error) {
+          if (typeof queueStorage?.updateTask === 'function') {
+            await queueStorage.updateTask(taskId, {
+              status: 'error',
+              phase: 'error',
+              error: error?.message || 'Frame extraction failed'
+            }).catch(() => {});
+          }
+          throw error;
         }
       }
     },
