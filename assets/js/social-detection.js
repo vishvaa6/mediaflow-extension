@@ -15,6 +15,12 @@ import {
 import {visibleSocialPlayers, sameSocialThumbnail, isStoryUrl} from './social-viewport.js';
 import {createPlayerDownloadButtons, fetchPlayerText} from './player-download-button.js';
 import {affectsPage} from './extension-mutations.js';
+import {
+  isSocialProfileUrl,
+  socialProfilePlatform,
+  socialProfileHandle,
+  normalizeSocialLibraryItem
+} from './social-profile-scanner.js';
 
 const PLATFORM_ORIGINS = Object.freeze({
   instagram: 'https://www.instagram.com',
@@ -28,8 +34,13 @@ const PLATFORM_ORIGINS = Object.freeze({
 });
 
 const REDDIT_DASH_VIDEO_ONLY_RE = /^\/[^/]+\/(?:DASH|CMAF)_\d+\.mp4$/i;
+const stripHash = url => String(url || '').split('#')[0];
+const samePageUrl = (a, b) => stripHash(a) === stripHash(b);
 
 function defaultHeaders(site) {
+  if (site === 'threads' && typeof location === 'object' && /(?:^|\.)threads\.com$/i.test(location.hostname || '')) {
+    return {Origin: 'https://www.threads.com', Referer: 'https://www.threads.com/'};
+  }
   const origin = PLATFORM_ORIGINS[site];
   return origin ? {Origin: origin, Referer: origin + '/'} : {};
 }
@@ -69,6 +80,43 @@ export function installSocialDetection(onUpdate = () => {}) {
   let timer = null;
   let lastRequest = '';
   let lastPageUrl = location.href;
+  let profileEmitTimer = null;
+  let profileEmittedUrl = location.href;
+  const profileEmittedIds = new Set();
+
+  function scheduleProfileItemsEmit() {
+    if (!isSocialProfileUrl(location.href)) return;
+    if (profileEmittedUrl !== location.href) {
+      profileEmittedUrl = location.href;
+      profileEmittedIds.clear();
+    }
+    const posts = Array.isArray(observed?.posts) ? observed.posts : [];
+    if (!posts.length || typeof document?.dispatchEvent !== 'function') return;
+    clearTimeout(profileEmitTimer);
+    profileEmitTimer = setTimeout(() => {
+      profileEmitTimer = null;
+      const targetUrl = location.href;
+      if (!isSocialProfileUrl(targetUrl)) return;
+      const platform = socialProfilePlatform(targetUrl);
+      const creator = socialProfileHandle(targetUrl);
+      const batch = [];
+      for (const post of Array.isArray(observed?.posts) ? observed.posts : []) {
+        const item = normalizeSocialLibraryItem(post, post?.site || platform, post?.user || creator);
+        if (!item || !item.id || profileEmittedIds.has(item.id)) continue;
+        profileEmittedIds.add(item.id);
+        batch.push(item);
+      }
+      if (!batch.length) return;
+      document.dispatchEvent(new CustomEvent('mediaflow-social-profile-items', {
+        detail: {
+          profileUrl: targetUrl,
+          profileName: creator,
+          platform,
+          items: batch
+        }
+      }));
+    }, 250);
+  }
 
   const publicCache = new Map();
   const pending = new Map();
@@ -103,11 +151,19 @@ export function installSocialDetection(onUpdate = () => {}) {
     return videos;
   }
 
-  function networkVariants(entry, platform) {
+  function networkVariants(entry, platform, hasPrimarySources = false) {
+    if (!networkSnapshot || !samePageUrl(networkSnapshot.pageUrl, location.href)) return [];
     const activePost = socialPost(location.href);
-    if (!activePost || !networkSnapshot || networkSnapshot.pageUrl !== location.href) return [];
     const entryPost = socialPost(entry.pageUrl);
-    if (!entryPost || entryPost.key !== activePost.key) return [];
+    if (activePost) {
+      const samePost = Boolean(entryPost && entryPost.key === activePost.key);
+      const sameStoryBucket = Boolean(activePost.kind === 'story' && entryPost?.kind === 'story');
+      if (!samePost && !sameStoryBucket) return [];
+    } else {
+      // On feed/timeline pages, only attach network streams to the active playing player
+      // when API/direct sources have not yet provided variants.
+      if (hasPrimarySources || !entry.playing) return [];
+    }
     const out = [];
     const fallbackTitle = `${socialPlatformLabel(platform)} ${entry.postId} - ${entry.title || 'Video'}`;
     for (const stream of networkSnapshot.videoInfos || []) {
@@ -119,6 +175,7 @@ export function installSocialDetection(onUpdate = () => {}) {
       const thumb = stream.thumbnail || entry.poster || '';
       out.push({
         videoUrl: valid,
+        ...(stream.audioUrl ? {audioUrl: stream.audioUrl} : {}),
         quality: stream.quality || 'Auto',
         format,
         site: platform,
@@ -194,11 +251,14 @@ export function installSocialDetection(onUpdate = () => {}) {
       ? []
       : directFallbackVariants(entry, platform);
 
-    const sources = [
+    const primary = [
       ...obsList,
       ...directList,
-      ...(publicCache.get(entryKey(entry)) || []),
-      ...networkVariants(entry, platform)
+      ...(publicCache.get(entryKey(entry)) || [])
+    ];
+    const sources = [
+      ...primary,
+      ...networkVariants(entry, platform, primary.length > 0)
     ];
 
     const byUrl = new Map();
@@ -230,6 +290,7 @@ export function installSocialDetection(onUpdate = () => {}) {
           : (thumb ? [thumb] : []);
       byUrl.set(valid, {
         videoUrl: valid,
+        ...(item.audioUrl || existing?.audioUrl ? {audioUrl: item.audioUrl || existing.audioUrl} : {}),
         quality: q,
         format,
         site: platform,
@@ -276,7 +337,7 @@ export function installSocialDetection(onUpdate = () => {}) {
 
   async function queryDetectionSnapshot(targetUrl, {force = false} = {}) {
     const send = globalThis.chrome?.runtime?.sendMessage;
-    if (typeof send !== 'function' || !socialPost(targetUrl)) return null;
+    if (typeof send !== 'function' || !isSocialPage(targetUrl)) return null;
     if (snapshotFetch && !force) return snapshotFetch;
     const job = (async () => {
       let timeout;
@@ -285,8 +346,8 @@ export function installSocialDetection(onUpdate = () => {}) {
           Promise.resolve().then(() => send({type: 'media-detection-snapshot', pageUrl: targetUrl})),
           new Promise(resolve => { timeout = setTimeout(resolve, 2000); })
         ]);
-        if (location.href !== targetUrl) return null;
-        if (result && Array.isArray(result.videoInfos) && (!result.pageUrl || result.pageUrl === targetUrl)) {
+        if (!samePageUrl(location.href, targetUrl)) return null;
+        if (result && Array.isArray(result.videoInfos) && (!result.pageUrl || samePageUrl(result.pageUrl, targetUrl))) {
           networkSnapshot = {pageUrl: targetUrl, videoInfos: result.videoInfos};
           schedule();
           return result.videoInfos;
@@ -317,6 +378,14 @@ export function installSocialDetection(onUpdate = () => {}) {
   function loadEntry(entry) {
     const cacheKey = entryKey(entry);
     if (pending.has(cacheKey)) return pending.get(cacheKey);
+    if (typeof document?.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      const post = socialPost(entry.pageUrl);
+      const reqIds = [...new Set([entry.postId, entry.bucketId, entry.user?.toLowerCase?.(), post?.id, post?.bucketId, post?.user?.toLowerCase?.()].filter(Boolean))];
+      const reqKeys = [...new Set([cacheKey, post?.key].filter(Boolean))];
+      document.dispatchEvent(new CustomEvent('mediaflow:social:request', {
+        detail: JSON.stringify({postIds: reqIds, keys: reqKeys})
+      }));
+    }
     const job = Promise.resolve().then(async () => {
       try {
         const currentPost = socialPost(location.href);
@@ -332,9 +401,7 @@ export function installSocialDetection(onUpdate = () => {}) {
       } catch {
         publicCache.set(cacheKey, []);
       }
-      if (socialPost(location.href)) {
-        await queryDetectionSnapshot(location.href);
-      }
+      await queryDetectionSnapshot(location.href, {force: true});
     }).finally(() => {
       while (publicCache.size > 32) publicCache.delete(publicCache.keys().next().value);
       pending.delete(cacheKey);
@@ -356,8 +423,12 @@ export function installSocialDetection(onUpdate = () => {}) {
   function refresh(force = false) {
     if (location.href !== lastPageUrl) {
       lastPageUrl = location.href;
+      profileEmittedUrl = lastPageUrl;
+      profileEmittedIds.clear();
+      clearTimeout(profileEmitTimer);
+      profileEmitTimer = null;
       networkSnapshot = null;
-      if (socialPost(lastPageUrl)) queryDetectionSnapshot(lastPageUrl, {force: true});
+      queryDetectionSnapshot(lastPageUrl, {force: true});
     }
     const entries = collectEntries();
     const elements = new Set(entries.map(entry => entry.element));
@@ -417,6 +488,7 @@ export function installSocialDetection(onUpdate = () => {}) {
     try {
       observed = JSON.parse(event.detail);
       observedRevision++;
+      scheduleProfileItemsEmit();
       buttons.sync(collectEntries());
       onUpdate();
     } catch {}
@@ -439,7 +511,7 @@ export function installSocialDetection(onUpdate = () => {}) {
 
   globalThis.chrome?.runtime?.onMessage?.addListener?.((message, sender) => {
     if (sender?.id && globalThis.chrome?.runtime?.id && sender.id !== globalThis.chrome.runtime.id) return false;
-    if (message?.type === 'media-detection-updated' && socialPost(location.href)) {
+    if (message?.type === 'media-detection-updated' && isSocialPage(location.href)) {
       queryDetectionSnapshot(location.href, {force: true});
     }
     return false;
@@ -455,7 +527,7 @@ export function installSocialDetection(onUpdate = () => {}) {
     attributeFilter: ['src', 'srcset', 'poster', 'href', 'style', 'class', 'hidden', 'aria-valuenow', 'aria-current', 'packaged-media-json', 'data-sources']
   });
 
-  if (socialPost(location.href)) queryDetectionSnapshot(location.href);
+  queryDetectionSnapshot(location.href);
   refresh();
   return {snapshot, refresh};
 }

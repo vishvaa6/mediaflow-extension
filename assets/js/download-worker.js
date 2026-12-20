@@ -67,7 +67,7 @@ async function run(value){
       controller.signal.throwIfAborted();
       engine=new HlsDownloader({saveFile,headerBridge,resolveSource:renewal,maxConcurrent:4,timeout:60000,
         transmuxerFactory:task.outputFormat==='mp4'?()=>new globalThis.muxjs.Transmuxer({keepOriginalTimestamps:false,remux:true}):undefined,onProgress,onFailure});
-      await engine.start(task.url,{fileName:task.fileName,headers:task.headers,quality:task.quality,opfsFileName:task.opfsCacheFileName,outputFormat:task.outputFormat || 'source',downloadSubdir:task.downloadSubdir});
+      await engine.start(task.url,{fileName:task.fileName,headers:task.headers,quality:task.quality,audioUrl:task.audioUrl,opfsFileName:task.opfsCacheFileName,outputFormat:task.outputFormat || 'source',downloadSubdir:task.downloadSubdir});
     }else{
       engine=new DirectDownloader({saveFile,headerBridge,resolveSource:renewal,onSourceRefreshed:source=>{Object.assign(task,source);emit('source',{source});}});
       const directFormat=task.format==='jpeg'?'jpg':task.format;

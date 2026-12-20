@@ -354,3 +354,42 @@ test('mediaHeight and extractMedia handle 4k/2k labels, FluidPlayer/JWPlayer/Vid
     ]
   );
 });
+
+test('xHamster mirrors, Pornhub shorties/embed, and jable.tv routes normalize and match watch pages', () => {
+  assert.equal(TOP_VIDEO_SITES.length, 70);
+
+  for (const mirror of [
+    'xhamster.com',
+    'xhamster2.com',
+    'xhamster42.desi',
+    'xhamster.one',
+    'xhamster.gg',
+    'xhms.pro',
+    'pt.xhms.pro',
+    'xhday.com',
+    'xhvid.com',
+    'xhopen.com',
+    'xhofficial.com',
+    'xhaccess.com',
+    'xhbranch.com',
+    'xhchannel.com'
+  ]) {
+    assert.equal(normalizeSiteHost(mirror), 'xhamster.com', mirror);
+    assert.equal(isTopVideoSite(mirror), true, mirror);
+    assert.equal(isSupportedPlayerHost(mirror), true, mirror);
+    assert.equal(isRecognizedSiteWatchPage(`https://${mirror}/videos/sample-title-xhYCGtY`), true, mirror);
+    assert.equal(isRecognizedSiteWatchPage(`https://${mirror}/movies/ab12cd/feature-film.html`), true, mirror);
+    assert.equal(isRecognizedSiteWatchPage(`https://${mirror}/moments/quick-clip-9`), true, mirror);
+    assert.equal(isRecognizedSiteWatchPage(`https://${mirror}/users/creator-1`), false, mirror);
+  }
+
+  assert.equal(isRecognizedSiteWatchPage('https://www.pornhub.com/shorties/ph65short123'), true);
+  assert.equal(isRecognizedSiteWatchPage('https://www.pornhub.org/embed/ph65embed123'), true);
+
+  assert.equal(normalizeSiteHost('www.jable.tv'), 'jable.tv');
+  assert.equal(isTopVideoSite('jable.tv'), false);
+  assert.equal(isSupportedPlayerHost('jable.tv'), true);
+  assert.equal(isRecognizedSiteWatchPage('https://jable.tv/videos/ipx-123/'), true);
+  assert.equal(isRecognizedSiteWatchPage('https://jable.tv/s1/videos/ssis-456/'), true);
+  assert.equal(isRecognizedSiteWatchPage('https://jable.tv/categories/drama/'), false);
+});

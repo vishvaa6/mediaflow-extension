@@ -61,13 +61,13 @@ function thumbnailPlatform(url) {
   if (host === 'cdninstagram.com' || host.endsWith('.cdninstagram.com') || host === 'fbcdn.net' || host.endsWith('.fbcdn.net') || host === 'fbsbx.com' || host.endsWith('.fbsbx.com')) {
     return 'meta';
   }
-  if (/(?:^|\.)(?:tiktokcdn|tiktokcdn-us|tiktokcdn-eu|tiktokv|byteoversea|ibytedtos|muscdn)\.com$/i.test(host)) {
+  if (/(?:^|\.)(?:tiktokcdn|tiktokcdn-us|tiktokcdn-eu|tiktokcdn-in|tiktokv|byteoversea|ibytedtos|muscdn)\.com$/i.test(host) || /(?:^|\.)(?:tiktokv|tiktokw)\.(?:us|eu)$/i.test(host) || /^(?:v\d+[a-z0-9-]*|pull-[a-z0-9-]+)(?:\.[a-z0-9]{2,8})?\.tiktok\.com$/i.test(host)) {
     return 'tiktok';
   }
   if (host === 'i.redd.it' || host === 'preview.redd.it' || host === 'external-preview.redd.it' || host === 'packaged-media.redd.it' || host === 'v.redd.it' || host.endsWith('.redditmedia.com') || host.endsWith('.redditstatic.com')) {
     return 'reddit';
   }
-  if (host === 'video.bsky.app' || host === 'cdn.bsky.app') return 'bsky';
+  if (host === 'video.bsky.app' || host === 'video.cdn.bsky.app' || host === 'cdn.bsky.app') return 'bsky';
   if (host === 'pinimg.com' || host.endsWith('.pinimg.com')) return 'pinterest';
   if (host === 'media.licdn.com' || host === 'dms.licdn.com' || host === 'static.licdn.com') return 'linkedin';
   return '';
@@ -172,17 +172,26 @@ function collectVideoNodes(doc, site) {
 
   if (site === 'reddit') {
     const visitedRoots = new Set();
+    let visitedNodes = 0;
     const walkShadow = (root, topHost, depth) => {
-      if (!root || depth > 4 || visitedRoots.has(root)) return;
+      if (!root || depth > 6 || visitedRoots.has(root) || visitedNodes > 10000) return;
       visitedRoots.add(root);
-      for (const host of safeQueryAll(root, REDDIT_SHADOW_HOST_SELECTOR)) {
+      const seenHosts = new Set();
+      const visitHost = host => {
+        if (!host || seenHosts.has(host)) return;
+        const sr = host.shadowRoot;
+        if (!sr) return;
+        seenHosts.add(host);
         const isPlayer = safeMatches(host, REDDIT_PLAYER_SELECTOR);
         const activeHost = isPlayer ? host : topHost;
-        const sr = host.shadowRoot;
-        if (sr) {
-          for (const video of safeQueryAll(sr, 'video')) add(video, activeHost || host);
-          walkShadow(sr, activeHost, depth + 1);
-        }
+        for (const video of safeQueryAll(sr, 'video')) add(video, activeHost || host);
+        walkShadow(sr, activeHost, depth + 1);
+      };
+      const searchRoot = root === doc && doc.body ? doc.body : root;
+      for (const host of safeQueryAll(root, REDDIT_SHADOW_HOST_SELECTOR)) visitHost(host);
+      for (const host of safeQueryAll(searchRoot, '*')) {
+        if (++visitedNodes > 10000) return;
+        visitHost(host);
       }
     };
     walkShadow(doc, null, 0);
@@ -230,23 +239,57 @@ function rectClose(a, b, tol = 14) {
   );
 }
 
-function hasClickShieldSibling(node, parent, videoRect) {
+function isExtensionOverlay(node) {
+  return Boolean(
+    node?.classList?.contains?.('mediaflow-download-pill') ||
+    node?.classList?.contains?.('mediaflow-download-message') ||
+    node?.classList?.contains?.('mediaflow-download-status')
+  );
+}
+
+function hasClickShieldSibling(node, parent, videoRect, pillOffset = null, view = null) {
   if (!parent || !videoRect) return false;
+  const offsetTop = Number.isFinite(pillOffset?.top) ? pillOffset.top : 10;
+  const offsetRight = Number.isFinite(pillOffset?.right) ? pillOffset.right : 10;
+  const pillTop = videoRect.top + offsetTop;
+  const pillBottom = pillTop + 36;
+  const pillRight = videoRect.right - offsetRight;
+  const pillLeft = Math.max(videoRect.left, pillRight - 148);
+  const videoArea = videoRect.width > 0 && videoRect.height > 0 ? videoRect.width * videoRect.height : 0;
   const children = parent.children ? [...parent.children] : (parent._children || []);
   for (const child of children) {
-    if (child === node) continue;
-    if (safeMatches(child, '[role="button"],button,a,[data-click-shield]') || child.classList?.contains?.('click-shield')) {
+    if (child === node || isExtensionOverlay(child)) continue;
+    try {
+      const style = view?.getComputedStyle?.(child);
+      if (style && (style.display === 'none' || style.visibility === 'hidden' || style.visibility === 'collapse')) {
+        continue;
+      }
+    } catch {}
+    const isInteractiveShield = Boolean(
+      safeMatches(child, '[role="button"],button,a,[data-click-shield]') ||
+      child.classList?.contains?.('click-shield')
+    );
+    let r = null;
+    try { r = child.getBoundingClientRect?.(); } catch {}
+    if (r && r.width > 0 && r.height > 0) {
+      const overlapW = Math.min(r.right, videoRect.right) - Math.max(r.left, videoRect.left);
+      const overlapH = Math.min(r.bottom, videoRect.bottom) - Math.max(r.top, videoRect.top);
+      if (overlapW <= 0 || overlapH <= 0) continue;
+      if (isInteractiveShield) return true;
+      if (r.right > pillLeft && r.left < pillRight && r.bottom > pillTop && r.top < pillBottom) {
+        return true;
+      }
+      if (rectClose(r, videoRect, 20) || (videoArea > 0 && overlapW * overlapH >= videoArea * 0.35)) {
+        return true;
+      }
+    } else if (isInteractiveShield) {
       return true;
     }
-    try {
-      const r = child.getBoundingClientRect?.();
-      if (r && rectClose(r, videoRect, 20)) return true;
-    } catch {}
   }
   return false;
 }
 
-function chooseOverlayHost(video, shadowHost, owner, doc) {
+function chooseOverlayHost(video, shadowHost, owner, doc, isStoryContext = false, pillOffset = null, view = null) {
   const body = doc?.body;
   const rootEl = doc?.documentElement;
   const isDocRoot = node => !node || node === body || node === rootEl;
@@ -273,24 +316,37 @@ function chooseOverlayHost(video, shadowHost, owner, doc) {
   let videoRect = null;
   try { videoRect = video.getBoundingClientRect?.(); } catch {}
 
-  for (let steps = 0; steps < 3 && host && !isDocRoot(host); steps++) {
-    if (isInteractiveWrapper(host)) {
-      if (host.parentElement && !isDocRoot(host.parentElement)) {
-        host = host.parentElement;
+  const dialog = safeClosest(video, '[role="dialog"],dialog,[aria-modal="true"]');
+  const stopAt = dialog && owner && dialog.contains?.(owner) ? dialog : owner;
+
+  // Walk past intermediate single-child wrappers (common in Instagram/Meta React trees)
+  // so sibling click-shields and overlay layers higher up inside the post/modal are escaped.
+  let bestHost = host;
+  let cur = host;
+  for (let steps = 0; steps < 12 && cur && !isDocRoot(cur); steps++) {
+    if (isInteractiveWrapper(cur)) {
+      if (cur.parentElement && !isDocRoot(cur.parentElement)) {
+        cur = cur.parentElement;
+        bestHost = cur;
         continue;
       }
       break;
     }
-    const parent = host.parentElement;
+    const parent = cur.parentElement;
     if (!parent || isDocRoot(parent)) break;
-    if (owner && host === owner) break;
-    let parentRect = null;
-    try { parentRect = parent.getBoundingClientRect?.(); } catch {}
-    if (hasClickShieldSibling(host, parent, videoRect) && (!parentRect || rectClose(parentRect, videoRect, 24))) {
-      host = parent;
-      continue;
+    if (stopAt && cur === stopAt) break;
+    if (hasClickShieldSibling(cur, parent, videoRect, pillOffset, view)) {
+      bestHost = parent;
     }
-    break;
+    cur = parent;
+  }
+  host = bestHost;
+
+  // Deeply nested viewers without a card owner (e.g. full-screen Instagram Stories/Reels)
+  // render header controls and tap-zones in sibling stacking contexts above the video
+  // wrapper. Mount on document.body (position: fixed) so the control stays clickable.
+  if (!owner && body && host.parentElement !== body && host.parentElement !== rootEl) {
+    return body;
   }
   return host;
 }
@@ -608,7 +664,7 @@ function detectPhotoStoryPlayer(doc, site, pageUrl, view, current, observedPosts
 
   for (const cand of candidates) {
     const owner = safeClosest(cand.img, OWNER_SELECTOR);
-    const overlayHost = chooseOverlayHost(cand.img, null, owner, doc);
+    const overlayHost = chooseOverlayHost(cand.img, null, owner, doc, true, {top: 54, right: 12}, view);
     if (!overlayHost) continue;
     const ownerPost = postFromOwner(owner, site, pageUrl);
     const slideIndex = detectStorySlideIndex(owner || overlayHost, doc);
@@ -870,8 +926,9 @@ function collectDirectVariants(video, shadowHost, owner, post, title, poster) {
     }
   }
 
-  // Non-blob <video src> / currentSrc / <source src> validated by socialMediaUrl
+  // Non-blob <video src> / currentSrc / <source src> / Reddit shadowHost src validated by socialMediaUrl
   const rawUrls = [video.currentSrc, video.getAttribute?.('src')];
+  if (post.site === 'reddit' && shadowHost) rawUrls.push(shadowHost.getAttribute?.('src'));
   for (const srcEl of safeQueryAll(video, 'source[src]')) rawUrls.push(srcEl.getAttribute?.('src'));
   for (const raw of rawUrls) {
     const valid = socialMediaUrl(raw, post.site);
@@ -915,9 +972,9 @@ export function visibleSocialPlayers(doc = globalThis.document, pageUrl = global
     if (!area) continue;
     const anchor = shadowHost || video;
     const owner = safeClosest(anchor, OWNER_SELECTOR);
-    const overlayHost = chooseOverlayHost(video, shadowHost, owner, doc);
     let post = postFromOwner(owner, site, pageUrl);
     const isStoryContext = Boolean(pageIsStory || post?.kind === 'story');
+    const overlayHost = chooseOverlayHost(video, shadowHost, owner, doc, isStoryContext, isStoryContext ? {top: 54, right: 12} : null, view);
     const poster = extractPoster(video, shadowHost, overlayHost, site, pageUrl, isStoryContext);
     const title = extractTitle(owner, video, shadowHost, site, doc);
     const playing = Boolean(!video.paused && !video.ended);

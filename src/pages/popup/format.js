@@ -1,5 +1,8 @@
 import {formatSpeed} from '../../../assets/js/speed.js';
 import {icon} from '../../../assets/js/icons.js';
+import {formatDuration, taskBytesInfo, estimateTaskEta, summarizeQueueMetrics} from '../../../assets/js/eta.js';
+
+export {formatDuration, summarizeQueueMetrics};
 
 const FALLBACK_MESSAGES = {
   popupHeaderTitle: 'MediaFlow Pro',
@@ -154,6 +157,26 @@ export function hasOpenablePageUrl(task) {
   }
 }
 
+export function getTaskSourceUrl(task) {
+  for (const candidate of [task?.pageUrl, task?.url]) {
+    if (!candidate) continue;
+    try {
+      const parsed = new URL(String(candidate));
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href;
+    } catch {}
+  }
+  return '';
+}
+
+export function getSourceDomain(url) {
+  if (!url) return '';
+  try {
+    return new URL(String(url)).hostname.replace(/^www\./i, '');
+  } catch {
+    return '';
+  }
+}
+
 export function taskStatusLabel(task, now = Date.now()) {
   if (task.status === 'retrying') {
     const attempt = Number(task.retryAttempt);
@@ -178,16 +201,106 @@ export function taskStatusLabel(task, now = Date.now()) {
   return task.status;
 }
 
-export function taskProgressNumsHtml(task) {
+export function taskSizeText(task) {
+  const {downloadedBytes, totalBytes, estimated} = taskBytesInfo(task);
+  const totalPrefix = estimated ? '~' : '';
+  if (downloadedBytes > 0 && totalBytes > 0) {
+    return `${formatBytes(downloadedBytes)} / ${totalPrefix}${formatBytes(totalBytes)}`;
+  }
+  if (totalBytes > 0) {
+    return `${totalPrefix}${formatBytes(totalBytes)}`;
+  }
+  if (downloadedBytes > 0) {
+    return formatBytes(downloadedBytes);
+  }
+  return '';
+}
+
+export function taskEtaHtml(task, {fallbackSpeed = 0} = {}) {
+  const eta = estimateTaskEta(task, {fallbackSpeed});
+  if (!eta) return '';
+  const formatted = formatDuration(eta.seconds);
+  if (!formatted) return '';
+  const prefix = eta.estimated ? '~' : '';
+  const suffix = eta.basedOnQueueSpeed ? ' est.' : ' left';
+  const label = `${prefix}${formatted}${suffix}`;
+  const title = eta.basedOnQueueSpeed
+    ? 'Estimated download time based on current average queue speed'
+    : eta.estimated
+      ? 'Estimated time remaining'
+      : 'Time remaining';
+  return `<span class="task-eta-badge" data-role="eta" title="${escapeHtml(title)}">${icon('clock')} ${escapeHtml(label)}</span>`;
+}
+
+export function taskProgressNumsHtml(task, {fallbackSpeed = 0} = {}) {
   const progress = Math.max(0, Math.min(100, Math.round(task.progress || 0)));
   const isDownloading = task.status === 'downloading';
   const spd = task.downloadSpeed ?? task.speed ?? 0;
   const speed = task.speedFormatted || (typeof spd === 'string' ? spd : formatSpeed(Number(spd)));
-  const bytes = task.fetchedBytes || task.cachedBytes || 0;
+  const sizeText = taskSizeText(task);
+  const etaHtml = taskEtaHtml(task, {fallbackSpeed});
   return `
     <span class="task-progress-percent">${progress}%</span>
     ${task.targetSegment > 1 ? `<span>${task.finishNum || 0}/${task.targetSegment} segments</span>` : ''}
-    ${bytes > 0 ? `<span>${formatBytes(bytes)}</span>` : ''}
+    ${sizeText ? `<span class="task-size-label">${escapeHtml(sizeText)}</span>` : ''}
     ${isDownloading && !task.isFileDownloading && speed ? `<span class="task-speed-badge">${icon('zap')} ${escapeHtml(speed)}</span>` : ''}
+    ${etaHtml}
   `;
+}
+
+export function queueTotalsBarHtml(metrics) {
+  if (!metrics) return '';
+  const hasEtaValue = Number.isFinite(metrics.totalEtaSeconds) && metrics.totalEtaSeconds >= 0;
+  const hasEta = hasEtaValue || metrics.activeTransferCount > 0;
+  const hasSize = metrics.totalKnownBytes > 0 || metrics.totalDownloadedBytes > 0;
+  if (!hasEta && !hasSize) return '';
+
+  const parts = [];
+  if (hasEta) {
+    let etaText = 'Calculating…';
+    let etaTitle = 'Calculating total estimated time remaining';
+    if (hasEtaValue) {
+      const dur = formatDuration(metrics.totalEtaSeconds) || '< 1s';
+      etaText = `${metrics.totalEtaEstimated ? '~' : ''}${dur}${metrics.totalEtaPartial ? '+' : ''}`;
+      etaTitle = metrics.totalEtaPartial
+        ? 'Estimated total time for sized active and queued files; additional queued files are pending size discovery.'
+        : 'Estimated total time remaining across active and queued files';
+    }
+    parts.push(`
+      <span class="queue-total-stat queue-total-eta" title="${escapeHtml(etaTitle)}">
+        ${icon('clock')}
+        <span class="queue-total-label">Total ETA</span>
+        <strong>${escapeHtml(etaText)}</strong>
+      </span>
+    `);
+  }
+
+  if (hasSize) {
+    const sizePrefix = metrics.totalBytesEstimated ? '~' : '';
+    const sizeSuffix = metrics.totalBytesPartial ? '+' : '';
+    const sizeText = metrics.totalKnownBytes > 0
+      ? `${formatBytes(metrics.totalDownloadedBytes)} / ${sizePrefix}${formatBytes(metrics.totalKnownBytes)}${sizeSuffix}`
+      : `${formatBytes(metrics.totalDownloadedBytes)}${sizeSuffix}`;
+    const sizeTitle = metrics.totalBytesPartial
+      ? 'Combined size of known files; additional queued files are pending size discovery.'
+      : 'Combined downloaded and total size across queue';
+    parts.push(`
+      <span class="queue-total-stat" title="${escapeHtml(sizeTitle)}">
+        ${icon('hard-drive')}
+        <span class="queue-total-label">Total size</span>
+        <strong>${escapeHtml(sizeText)}</strong>
+      </span>
+    `);
+  }
+
+  if (metrics.aggregateSpeed > 0) {
+    parts.push(`
+      <span class="queue-total-stat queue-total-speed" title="Combined active download speed">
+        ${icon('zap')}
+        <strong>${escapeHtml(formatSpeed(metrics.aggregateSpeed))}</strong>
+      </span>
+    `);
+  }
+
+  return parts.join('');
 }

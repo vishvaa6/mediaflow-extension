@@ -34,9 +34,9 @@ export function changeSelection(previous,action,videos,history = []) {
 }
 
 export function rangeHint(selection,view) {
-  if (selection?.mode !== 'range') return 'Tick videos individually or choose a range.';
-  if (!selection.start) return 'Click the first video in the range.';
-  if (!selection.end) return 'Click the last video. You can change pages first.';
-  if (!view.complete) return 'Finding both endpoints in the creator scan…';
-  return `Range ${Math.min(view.start,view.end)+1}–${Math.max(view.start,view.end)+1} · ${view.videos.length} new videos selected`;
+  if (selection?.mode !== 'range') return 'Click videos to pick individually, or use Pick range.';
+  if (!selection.start) return 'Step 1 of 2: Click the first video in your range.';
+  if (!selection.end) return 'Step 2 of 2: Click the last video (you can change pages first).';
+  if (!view.complete) return 'Finding both range endpoints in the creator scan…';
+  return `Range #${Math.min(view.start,view.end)+1}–${Math.max(view.start,view.end)+1} · ${view.videos.length} undownloaded selected`;
 }

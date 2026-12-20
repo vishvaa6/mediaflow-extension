@@ -19,12 +19,18 @@
   systemDarkQuery?.addEventListener?.('change',()=>{
     if(host && themePreference==='system')applyHostTheme('system');
   });
-  chrome.storage?.onChanged?.addListener((changes,area)=>{
-    if(area==='local' && changes['download-settings'])applyHostTheme(changes['download-settings'].newValue?.theme);
-  });
-  chrome.storage?.local?.onChanged?.addListener(changes=>{
-    if(changes['download-settings'])applyHostTheme(changes['download-settings'].newValue?.theme);
-  });
+  const localStorageOnChanged=chrome.storage?.local?.onChanged;
+  const globalStorageOnChanged=!localStorageOnChanged?chrome.storage?.onChanged:null;
+  const storageOnChanged=localStorageOnChanged||globalStorageOnChanged;
+  const onStorageThemeChange=(changes,area)=>{
+    if(globalStorageOnChanged && area!=='local')return;
+    if(!chrome.runtime?.id){
+      storageOnChanged?.removeListener?.(onStorageThemeChange);
+      return;
+    }
+    if(changes?.['download-settings'])applyHostTheme(changes['download-settings'].newValue?.theme);
+  };
+  storageOnChanged?.addListener?.(onStorageThemeChange);
   function applySize(value) {
     if(!host)return;
     const maxWidth=Math.max(1,innerWidth-16),maxHeight=Math.max(1,innerHeight-16);
@@ -33,7 +39,7 @@
     host.style.width=width+'px';host.style.height=height+'px';
   }
   function saveSize(){chrome.storage.local.set({mediaflowOverlaySize:preferredSize}).catch(()=>{});}
-  const close=()=>{host?.remove();host=frame=null;finish?.({success:false});finish=null;};
+  const close=()=>{if(frame){try{frame.src='about:blank';}catch{}}host?.remove();host=frame=null;finish?.({success:false});finish=null;};
   window.addEventListener('resize',()=>applySize(preferredSize));
   window.addEventListener('message',event=>{
     if(!frame || event.source!==frame.contentWindow)return;

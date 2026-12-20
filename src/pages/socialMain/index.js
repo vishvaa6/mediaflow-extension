@@ -22,10 +22,23 @@
   if (!site) return;
 
   const MAX_CACHE = 96;
-  const MAX_VISITED = 12000;
+  const MAX_VISITED = 50000;
   const MAX_DEPTH = 32;
   const MAX_TEXT_BYTES = 8 * 1024 * 1024;
   const MAX_PUBLISH_BYTES = 480 * 1024;
+  const MAX_JSON_OBJECTS = 512;
+  const SKIPPED_BOILERPLATE_KEYS = new Set([
+    'rsrcMap',
+    'compMap',
+    'allResources',
+    'ixData',
+    'gkxData',
+    'qexData',
+    'metaconfig',
+    'bootloadable',
+    'translations',
+    'spritedImages'
+  ]);
   const RESPONSE_EVENT = 'mediaflow:social:media';
   const REQUEST_EVENT = 'mediaflow:social:request';
   const NAVIGATE_EVENT = 'mediaflow:social:navigate';
@@ -39,7 +52,12 @@
         'tiktokcdn.com',
         'tiktokcdn-us.com',
         'tiktokcdn-eu.com',
+        'tiktokcdn-in.com',
         'tiktokv.com',
+        'tiktokv.us',
+        'tiktokv.eu',
+        'tiktokw.us',
+        'tiktokw.eu',
         'byteoversea.com',
         'ibytedtos.com',
         'muscdn.com'
@@ -47,10 +65,12 @@
       exact: []
     },
     reddit: {suffixes: [], exact: ['packaged-media.redd.it', 'v.redd.it']},
-    bsky: {suffixes: [], exact: ['video.bsky.app']},
+    bsky: {suffixes: [], exact: ['video.bsky.app', 'video.cdn.bsky.app']},
     pinterest: {suffixes: ['pinimg.com'], exact: []},
     linkedin: {suffixes: [], exact: ['dms.licdn.com', 'media.licdn.com']}
   };
+
+  const TIKTOK_VIDEO_HOST_RE = /^(?:v\d+[a-z0-9-]*|pull-[a-z0-9-]+)(?:\.[a-z0-9]{2,8})?\.tiktok\.com$/i;
 
   const THUMB_RULES = {
     instagram: {suffixes: ['cdninstagram.com', 'fbcdn.net'], exact: []},
@@ -61,7 +81,7 @@
       suffixes: ['redditmedia.com', 'redditstatic.com'],
       exact: ['i.redd.it', 'preview.redd.it', 'external-preview.redd.it', 'packaged-media.redd.it', 'v.redd.it']
     },
-    bsky: {suffixes: [], exact: ['video.bsky.app', 'cdn.bsky.app']},
+    bsky: {suffixes: [], exact: ['video.bsky.app', 'video.cdn.bsky.app', 'cdn.bsky.app']},
     pinterest: {suffixes: ['pinimg.com'], exact: []},
     linkedin: {suffixes: [], exact: ['media.licdn.com', 'dms.licdn.com', 'static.licdn.com']}
   };
@@ -78,27 +98,38 @@
 
   function matchesRule(h, rule) {
     if (!rule || !h) return false;
-    return rule.exact.includes(h) || rule.suffixes.some(domain => matchesDomain(h, domain));
+    if (rule.exact.includes(h) || rule.suffixes.some(domain => matchesDomain(h, domain))) return true;
+    if (rule === MEDIA_RULES.tiktok && TIKTOK_VIDEO_HOST_RE.test(h)) return true;
+    return false;
   }
 
-  function isAudioOnlyEfg(url) {
+  function metaEfgTag(url) {
     const raw = url.searchParams.get('efg');
-    if (!raw || raw.length > 2048) return false;
+    if (!raw || raw.length > 2048) return '';
     try {
       const normalized = raw.replace(/-/g, '+').replace(/_/g, '/');
       const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, '=');
       const parsed = JSON.parse(atob(padded));
-      const tag = String(parsed?.vencode_tag || parsed?.encode_tag || '');
-      return /audio/i.test(tag) && !/(?:video|avc|hevc|vp9|h264|h265)/i.test(tag);
+      return String(parsed?.vencode_tag || parsed?.encode_tag || '');
     } catch {
-      return false;
+      return '';
     }
+  }
+
+  function isAudioOnlyEfg(url) {
+    const tag = metaEfgTag(url);
+    return /audio/i.test(tag) && !/(?:video|avc|hevc|vp9|h264|h265)/i.test(tag);
+  }
+
+  function isVideoMetaEfg(url) {
+    const tag = metaEfgTag(url);
+    return /(?:xpv_progressive|sve_(?:hd|sd)|video|avc|hevc|vp9|h264|h265)/i.test(tag);
   }
 
   function validMediaUrl(value) {
     if (typeof value !== 'string' || !value.trim()) return '';
     try {
-      const url = new URL(value.trim());
+      const url = new URL(value.trim().replace(/&amp;/gi, '&'));
       if (url.protocol !== 'https:' || url.username || url.password || !url.pathname || url.pathname === '/') return '';
       const h = url.hostname.toLowerCase();
       if (!matchesRule(h, MEDIA_RULES[site])) return '';
@@ -109,12 +140,16 @@
       if (/^(?:audio|image)(?:[/_-]|$)/i.test(mime)) return '';
       if (url.searchParams.get('is_audio') === '1' || /^(?:1|true)$/i.test(url.searchParams.get('audio_only') || '')) return '';
       if (isAudioOnlyEfg(url)) return '';
+      const isVideoOrHlsMime = /^(?:video|application[_/-](?:vnd\.apple\.|x-)?mpegurl)/i.test(mime);
+      const isMeta = site === 'instagram' || site === 'facebook' || site === 'threads';
       if (site === 'linkedin') {
         if (/\/dms\/image\//i.test(url.pathname)) return '';
         if (!/\.(?:mp4|m3u8)$/i.test(url.pathname) && !/\/(?:playlist\/vid|dms\/video|video)\b|mp4-\d+p/i.test(url.pathname)) return '';
       } else if (site === 'tiktok') {
         if (/~tplv-/i.test(url.pathname)) return '';
-        if (!/\.(?:mp4|m3u8)$/i.test(url.pathname) && !/\/(?:video|aweme)\b/i.test(url.pathname) && !/^video/i.test(mime)) return '';
+        if (!/\.(?:mp4|m3u8)$/i.test(url.pathname) && !/\/(?:video|aweme)\b/i.test(url.pathname) && !isVideoOrHlsMime) return '';
+      } else if (isMeta) {
+        if (!/\.(?:mp4|m3u8)$/i.test(url.pathname) && !isVideoOrHlsMime && !isVideoMetaEfg(url)) return '';
       } else if (!/\.(?:mp4|m3u8)$/i.test(url.pathname)) {
         return '';
       }
@@ -171,7 +206,7 @@
   }
 
   function formatFromUrl(url, hint) {
-    if (/m3u8|hls|mpegurl/i.test(String(hint || '')) || /\.m3u8(?:[?#]|$)/i.test(url)) return 'm3u8';
+    if (/m3u8|hls|mpegurl/i.test(String(hint || '')) || /\.m3u8(?:[?#]|$)/i.test(url) || /[?&](?:mime_type|mimetype|type)=[^&]*mpegurl/i.test(String(url || ''))) return 'm3u8';
     if (/webm/i.test(String(hint || '')) || /\.webm(?:[?#]|$)/i.test(url)) return 'webm';
     return 'mp4';
   }
@@ -294,7 +329,7 @@
     } catch {}
     const list = [];
     for (const rawLine of cleaned.split(/\r?\n/)) {
-      if (list.length >= 256) break;
+      if (list.length >= MAX_JSON_OBJECTS) break;
       const line = strip(rawLine);
       if (!line || (line[0] !== '{' && line[0] !== '[')) continue;
       try {
@@ -302,7 +337,58 @@
         if (obj && typeof obj === 'object') list.push(obj);
       } catch {}
     }
+    if (list.length) return list;
+
+    let start = -1, depth = 0, inString = false, escaped = false;
+    for (let i = 0; i < cleaned.length && list.length < MAX_JSON_OBJECTS; i++) {
+      const ch = cleaned[i];
+      if (inString) {
+        if (escaped) escaped = false;
+        else if (ch === '\\') escaped = true;
+        else if (ch === '"') inString = false;
+        continue;
+      }
+      if (ch === '"') {
+        inString = true;
+        continue;
+      }
+      if (ch === '{' || ch === '[') {
+        if (depth === 0) start = i;
+        depth++;
+      } else if (ch === '}' || ch === ']') {
+        if (depth > 0 && --depth === 0 && start >= 0) {
+          try {
+            const parsed = JSON.parse(cleaned.slice(start, i + 1));
+            if (parsed && typeof parsed === 'object') list.push(parsed);
+          } catch {}
+          start = -1;
+        }
+      }
+    }
     return list;
+  }
+
+  function extractMuxedDashVariants(xml) {
+    if (typeof xml !== 'string' || xml.length < 40 || xml.length > 512 * 1024 || !xml.includes('<BaseURL')) return [];
+    const out = [];
+    const videoCodecRe = /(?:avc1|hvc1|hev1|vp09|vp9|av01)/i;
+    const audioCodecRe = /(?:mp4a|opus|mp3|aac|vorbis)/i;
+    for (const m of xml.matchAll(/<Representation\b([^>]*)>([\s\S]*?)<\/Representation>/gi)) {
+      const attrs = m[1] || '';
+      const body = m[2] || '';
+      const codecs = (attrs.match(/\bcodecs\s*=\s*["']([^"']+)["']/i)?.[1] || '');
+      if (!videoCodecRe.test(codecs) || !audioCodecRe.test(codecs)) continue;
+      const baseMatch = body.match(/<BaseURL[^>]*>([^<]+)<\/BaseURL>/i);
+      if (!baseMatch) continue;
+      const rawUrl = baseMatch[1].trim().replace(/&amp;/gi, '&');
+      const videoUrl = validMediaUrl(rawUrl);
+      if (!videoUrl) continue;
+      const width = Number(attrs.match(/\bwidth\s*=\s*["'](\d+)["']/i)?.[1]) || 0;
+      const height = Number(attrs.match(/\bheight\s*=\s*["'](\d+)["']/i)?.[1]) || 0;
+      out.push({videoUrl, quality: qualityHint(width, height), format: formatFromUrl(videoUrl)});
+      if (out.length >= 12) break;
+    }
+    return out;
   }
 
   function extractPolarisVariants(item) {
@@ -311,6 +397,12 @@
       for (const v of item.video_versions.slice(0, 16)) {
         const videoUrl = validMediaUrl(v?.url || v?.src);
         if (videoUrl) out.push({videoUrl, quality: qualityHint(v.width, v.height, v.type), format: formatFromUrl(videoUrl)});
+      }
+    }
+    if (Array.isArray(item.video_resources)) {
+      for (const v of item.video_resources.slice(0, 16)) {
+        const videoUrl = validMediaUrl(v?.src || v?.url);
+        if (videoUrl) out.push({videoUrl, quality: qualityHint(v.config_width || v.width, v.config_height || v.height), format: formatFromUrl(videoUrl)});
       }
     }
     if (typeof item.video_url === 'string') {
@@ -323,9 +415,16 @@
         });
       }
     }
-    for (const hls of [item.video_hls_url, item.hls_url]) {
+    for (const hls of [item.video_hls_url, item.hls_url, item.hls_playlist_url, item.playback_url, item.manifest_url]) {
+      if (typeof hls !== 'string') continue;
+      if (hls !== item.video_hls_url && hls !== item.hls_url && hls !== item.hls_playlist_url && !/\.m3u8(?:[?#]|$)/i.test(hls)) continue;
       const videoUrl = validMediaUrl(hls);
       if (videoUrl) out.push({videoUrl, quality: 'Auto', format: 'm3u8'});
+    }
+    for (const dash of [item.video_dash_manifest, item.dash_manifest, item.dash_info?.video_dash_manifest]) {
+      if (typeof dash === 'string') {
+        for (const variant of extractMuxedDashVariants(dash)) out.push(variant);
+      }
     }
     return out;
   }
@@ -437,8 +536,12 @@
         obj.expiring_at != null ||
         obj.can_reply != null ||
         obj.has_besties_media != null ||
+        obj.muted != null ||
+        obj.story_cta != null ||
+        /^reel:/i.test(String(obj.id || '')) ||
         obj.__typename === 'XDTReelDict' ||
-        obj.__typename === 'XDTReelsMedia'
+        obj.__typename === 'XDTReelsMedia' ||
+        obj.items.some(it => it && typeof it === 'object' && it.product_type === 'story')
       );
       const containerUser = String(obj.user?.username || obj.owner?.username || '').replace(/[^A-Za-z0-9._-]/g, '');
       const hasUserHeader = Boolean(containerUser || obj.user?.pk || obj.owner?.pk);
@@ -555,7 +658,8 @@
       ['playable_url', sdQ, 'mp4'],
       ['sd_src_no_ratelimit', sdQ, 'mp4'],
       ['sd_src', sdQ, 'mp4'],
-      ['hls_url', 'Auto', 'm3u8']
+      ['hls_url', 'Auto', 'm3u8'],
+      ['hls_playlist_url', 'Auto', 'm3u8']
     ]) {
       const videoUrl = validMediaUrl(node[field]);
       if (videoUrl) out.push({videoUrl, quality: q, format: formatFromUrl(videoUrl, fmt)});
@@ -568,8 +672,27 @@
         out.push({videoUrl, quality: qualityHint(meta.width, meta.height, meta.quality || entry.quality), format: 'mp4'});
       }
     }
-    for (const k of ['videoDeliveryLegacyFields', 'videoDeliveryResponseFragment', 'videoDeliveryResponseResult', 'playable_video', 'video_data']) {
-      if (node[k] && typeof node[k] === 'object') collectFbVariants(node[k], out, depth + 1, seen);
+    if (Array.isArray(node.dash_manifests)) {
+      for (const entry of node.dash_manifests.slice(0, 8)) {
+        if (typeof entry?.manifest_xml === 'string') {
+          for (const variant of extractMuxedDashVariants(entry.manifest_xml)) out.push(variant);
+        }
+      }
+    }
+    for (const dash of [node.dash_manifest, node.dash_manifest_xml_string, node.video_dash_manifest]) {
+      if (typeof dash === 'string') {
+        for (const variant of extractMuxedDashVariants(dash)) out.push(variant);
+      }
+    }
+    const parentId = String(node.video_id || node.videoId || node.playable_id || node.id || '');
+    for (const k of ['videoDeliveryLegacyFields', 'videoDeliveryResponseFragment', 'videoDeliveryResponseResult', 'playable_video', 'video_data', 'short_form_video_context', 'video_grid_renderer']) {
+      const child = node[k];
+      if (!child || typeof child !== 'object') continue;
+      if (k !== 'playable_video' && !currentFbStoryBucket()) {
+        const childId = String(child.id || child.video_id || '');
+        if (childId && parentId && /^\d{4,25}$/.test(childId) && /^\d{4,25}$/.test(parentId) && childId !== parentId) continue;
+      }
+      collectFbVariants(child, out, depth + 1, seen);
     }
   }
 
@@ -813,7 +936,15 @@
 
   function firstTikTokUrl(val) {
     if (typeof val === 'string') return validMediaUrl(val);
-    const list = Array.isArray(val) ? val : Array.isArray(val?.UrlList) ? val.UrlList : Array.isArray(val?.url_list) ? val.url_list : [];
+    const list = Array.isArray(val)
+      ? val
+      : Array.isArray(val?.urlList)
+        ? val.urlList
+        : Array.isArray(val?.UrlList)
+          ? val.UrlList
+          : Array.isArray(val?.url_list)
+            ? val.url_list
+            : [];
     for (const u of list) {
       const valid = validMediaUrl(u);
       if (valid) return valid;
@@ -863,9 +994,9 @@
         const q = qualityHint(playAddr?.Width || playAddr?.width || video.width, playAddr?.Height || playAddr?.height || video.height, entry?.GearName || entry?.gear_name);
         variants.push({videoUrl, quality: q !== 'Auto' ? q : baseQ, format: formatFromUrl(videoUrl)});
       }
-      for (const field of [video.playAddr, video.play_addr, video.downloadAddr, video.download_addr]) {
+      for (const field of [video.playAddr, video.play_addr, video.PlayAddrStruct, video.play_addr_struct, video.downloadAddr, video.download_addr, video.PlayAddrHls, video.play_addr_hls, video.hls_url]) {
         const videoUrl = firstTikTokUrl(field);
-        if (videoUrl) variants.push({videoUrl, quality: baseQ, format: formatFromUrl(videoUrl)});
+        if (videoUrl) variants.push({videoUrl, quality: baseQ, format: formatFromUrl(videoUrl, field === video.PlayAddrHls || field === video.play_addr_hls || field === video.hls_url ? 'm3u8' : '')});
       }
     }
 
@@ -1229,9 +1360,10 @@
           if (child && typeof child === 'object') pending.push({value: child, depth: depth + 1});
         }
       } else {
-        const vals = Object.values(value);
-        for (let i = vals.length - 1; i >= 0; i--) {
-          const child = vals[i];
+        const entries = Object.entries(value);
+        for (let i = entries.length - 1; i >= 0; i--) {
+          const [key, child] = entries[i];
+          if (SKIPPED_BOILERPLATE_KEYS.has(key)) continue;
           if (child && typeof child === 'object') pending.push({value: child, depth: depth + 1});
         }
       }
@@ -1255,7 +1387,8 @@
       node.hasAttribute('data-sjs') ||
       id === '__UNIVERSAL_DATA_FOR_REHYDRATION__' ||
       id === 'SIGI_STATE' ||
-      id === '__PWS_INITIAL_PROPS__'
+      id === '__PWS_INITIAL_PROPS__' ||
+      id === '__NEXT_DATA__'
     );
   }
 
@@ -1263,29 +1396,33 @@
     if (!isObservedScript(node) || seenScripts.has(node)) return;
     const text = node.textContent || '';
     if (!text.trim()) return;
-    seenScripts.add(node);
-    captureText(text);
+    const ready = document.readyState !== 'loading';
+    const objects = parsePayloadText(text);
+    if (ready) seenScripts.add(node);
+    if (objects.length) captureObjects(objects);
   }
 
   function scanScripts(root) {
     if (!root || typeof root.querySelectorAll !== 'function') return;
-    const selector = 'script[type="application/json"],script[type="application/ld+json"],script[data-sjs],script#__UNIVERSAL_DATA_FOR_REHYDRATION__,script#SIGI_STATE,script#__PWS_INITIAL_PROPS__';
+    const selector = 'script[type="application/json"],script[type="application/ld+json"],script[data-sjs],script#__UNIVERSAL_DATA_FOR_REHYDRATION__,script#SIGI_STATE,script#__PWS_INITIAL_PROPS__,script#__NEXT_DATA__';
     for (const script of root.querySelectorAll(selector)) inspectScript(script);
   }
 
   function apiUrl(value) {
     if (!value) return false;
     try {
-      const url = new URL(typeof value === 'string' ? value : value.url, location.href);
+      const rawUrl = typeof value === 'string' ? value : (value.url || value.href || '');
+      if (!rawUrl) return false;
+      const url = new URL(rawUrl, location.href);
       if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
       const h = url.hostname.toLowerCase();
       const p = url.pathname;
-      if (site === 'instagram') return matchesDomain(h, 'instagram.com') && /^\/(?:graphql|api\/v1\/|api\/graphql)/i.test(p);
-      if (site === 'facebook') return matchesDomain(h, 'facebook.com') && /^\/(?:api\/graphql|graphql|watch\/|video\/|stories\/)/i.test(p);
-      if (site === 'threads') return (matchesDomain(h, 'threads.net') || matchesDomain(h, 'threads.com')) && /^\/(?:api\/graphql|graphql|ajax\/)/i.test(p);
-      if (site === 'tiktok') return matchesDomain(h, 'tiktok.com') && /^\/api\//i.test(p);
+      if (site === 'instagram') return matchesDomain(h, 'instagram.com') && /^\/(?:graphql|api\/v1\/|api\/graphql|ajax\/)/i.test(p);
+      if (site === 'facebook') return matchesDomain(h, 'facebook.com') && /^\/(?:api\/graphql|graphql|ajax\/|watch\/|video\/|stories\/)/i.test(p);
+      if (site === 'threads') return (matchesDomain(h, 'threads.net') || matchesDomain(h, 'threads.com') || matchesDomain(h, 'instagram.com')) && /^\/(?:api\/graphql|graphql|ajax\/|api\/v1\/)/i.test(p);
+      if (site === 'tiktok') return matchesDomain(h, 'tiktok.com') && /^\/(?:api|aweme|node\/share|webapp)\//i.test(p);
       if (site === 'reddit') return matchesDomain(h, 'reddit.com') && (/(?:^\/(?:svc\/shreddit\/|api\/|comments\/)|\.json$)/i.test(p) || h.startsWith('gql'));
-      if (site === 'bsky') return (matchesDomain(h, 'bsky.app') || matchesDomain(h, 'bsky.network') || matchesDomain(h, 'bsky.social')) && /^\/xrpc\/app\.bsky\.feed\./i.test(p);
+      if (site === 'bsky') return /^\/xrpc\/app\.bsky\.(?:feed|unspecced|actor)\./i.test(p);
       if (site === 'pinterest') return PINTEREST_HOST_RE.test(h) && /^\/(?:resource\/|_\/graphql|graphql)/i.test(p);
       if (site === 'linkedin') return matchesDomain(h, 'linkedin.com') && /^\/(?:voyager\/api\/|flagship-web\/)/i.test(p);
       return false;
@@ -1299,8 +1436,8 @@
     window.fetch = function(...args) {
       const result = Reflect.apply(originalFetch, this, args);
       const target = args[0];
-      if (apiUrl(target)) {
-        Promise.resolve(result).then(response => {
+      if (apiUrl(target) && result && typeof result.then === 'function') {
+        result.then(response => {
           if (!response || !response.ok) return;
           response.clone().text().then(captureText).catch(() => {});
         }).catch(() => {});

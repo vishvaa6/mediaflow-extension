@@ -1,10 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {createHeaderRules, HEADER_RULE_MIN, HEADER_RULE_MAX, stripRestrictedHeaders} from '../assets/js/header-rules.js';
-import {createMessageRouter, sameExtension, offscreenOnly, tabOnly} from '../assets/js/message-router.js';
+import {createMessageRouter, buildQueueRoutes, sameExtension, offscreenOnly, tabOnly} from '../assets/js/message-router.js';
+import {installWindowManager} from '../assets/js/window-manager.js';
+import {isBlankNewTabUrl, handleOverlayAction} from '../src/pages/popup/overlay-launch.js';
 import {createFileSaver} from '../assets/js/file-saver.js';
 import {createOffscreenManager, removeTaskCache} from '../assets/js/offscreen-manager.js';
 import {installQueueManager} from '../assets/js/queue-manager.js';
+import {formatDuration, taskBytesInfo, estimateTaskEta, summarizeQueueMetrics} from '../assets/js/eta.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(fn) {
@@ -828,4 +831,602 @@ test('startup recovery adopts a live offscreen run in retrying state and preserv
   assert.equal(tasks[0].retryAttempt, undefined);
   assert.equal(tasks[0].retryMax, undefined);
   assert.equal(tasks[0].retryError, undefined);
+});
+
+// --- New Tab Launch, Window Manager & Unblessed Iframe Router Routes ---
+
+test('isBlankNewTabUrl and handleOverlayAction launch MediaFlow tab directly on New Tabs and non-site pages without stalling on openPopup', async () => {
+  for (const blankUrl of [
+    'chrome://newtab/',
+    'chrome://newtab',
+    'brave://newtab/',
+    'chrome://new-tab-page/',
+    'chrome://new-tab-page-third-party/',
+    'edge://newtab/',
+    'vivaldi://newtab/',
+    'opera://newtab/',
+    'opera://startpage/',
+    'chrome-search://local-ntp/local-ntp.html',
+    'about:newtab',
+    'about:blank'
+  ]) {
+    assert.equal(isBlankNewTabUrl(blankUrl), true, blankUrl);
+  }
+  for (const nonBlankUrl of ['https://example.test/', 'chrome://settings/', 'chrome://version/', 'brave://settings/', '']) {
+    assert.equal(isBlankNewTabUrl(nonBlankUrl), false, nonBlankUrl);
+  }
+
+  const prevChrome = globalThis.chrome;
+  try {
+    const calls = [];
+    const openTabs = [];
+    globalThis.chrome = {
+      runtime: {
+        getURL: p => `chrome-extension://ext-id/${p}`,
+        getContexts: async () => []
+      },
+      action: {
+        setPopup: async opts => calls.push(['setPopup', opts]),
+        openPopup: async opts => calls.push(['openPopup', opts])
+      },
+      tabs: {
+        get: async id => openTabs.find(t => t.id === id) || {id, windowId: 1, url: ''},
+        query: async () => openTabs,
+        update: async (id, opts) => {
+          calls.push(['tabs.update', id, opts]);
+          return {id, ...opts};
+        },
+        create: async opts => {
+          calls.push(['tabs.create', opts]);
+          return {id: 99, ...opts};
+        }
+      }
+    };
+
+    // 1. brave://newtab/ updates the blank tab directly without calling openPopup.
+    const resultBrave = await handleOverlayAction({id: 12, windowId: 1, url: 'brave://newtab/'});
+    assert.equal(resultBrave, 'tab');
+    assert.deepEqual(calls, [
+      ['tabs.update', 12, {url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true}]
+    ]);
+
+    // 2. chrome://new-tab-page/ updates in-place directly.
+    calls.length = 0;
+    const resultNtp = await handleOverlayAction({id: 14, windowId: 1, url: 'chrome://new-tab-page/'});
+    assert.equal(resultNtp, 'tab');
+    assert.deepEqual(calls, [
+      ['tabs.update', 14, {url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true}]
+    ]);
+
+    // 3. Empty url resolves via chrome.tabs.get and navigates in-place if still empty.
+    calls.length = 0;
+    const resultEmpty = await handleOverlayAction({id: 15, windowId: 1, url: ''});
+    assert.equal(resultEmpty, 'tab');
+    assert.deepEqual(calls, [
+      ['tabs.update', 15, {url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true}]
+    ]);
+
+    // 4. Non-blank internal page (brave://settings/) opens a new MediaFlow tab directly without calling openPopup.
+    calls.length = 0;
+    const resultSettings = await handleOverlayAction({id: 18, windowId: 1, url: 'brave://settings/'});
+    assert.equal(resultSettings, 'tab');
+    assert.deepEqual(calls, [
+      ['tabs.create', {url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true}]
+    ]);
+
+    // 5. Blocked http(s) page tries openPopup (with 0 contexts fallback) then creates tab.
+    calls.length = 0;
+    const resultBlockedHttp = await handleOverlayAction({id: 19, windowId: 1, url: 'https://blocked.test/page'});
+    assert.equal(resultBlockedHttp, 'tab');
+    assert.deepEqual(calls, [
+      ['setPopup', {tabId: 19, popup: 'src/pages/popup/index.html?surface=popup'}],
+      ['openPopup', {windowId: 1}],
+      ['setPopup', {tabId: 19, popup: ''}],
+      ['tabs.create', {url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true}]
+    ]);
+
+    // 6. Legacy environments without chrome.tabs.create or update return 'popup-on-next-click'.
+    globalThis.chrome.tabs = {};
+    assert.equal(await handleOverlayAction({id: 21, windowId: 1, url: 'chrome://version/'}), 'popup-on-next-click');
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('windowManager.remember and source() preserve source tab and fall back to most recently accessed http(s) tab', async () => {
+  const prevChrome = globalThis.chrome;
+  const savedStorage = {};
+  const tabsList = [
+    {id: 1, windowId: 10, url: 'chrome://newtab/', active: false, lastAccessed: 5000},
+    {id: 2, windowId: 10, url: 'https://older.test/watch', active: false, lastAccessed: 1000},
+    {id: 3, windowId: 10, url: 'https://recent.test/video', active: false, lastAccessed: 4000},
+    {id: 4, windowId: 10, url: 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab', active: true, lastAccessed: 6000}
+  ];
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async key => ({[key]: savedStorage[key]}),
+        set: async patch => Object.assign(savedStorage, patch)
+      }
+    },
+    runtime: {
+      sendMessage: async () => ({})
+    },
+    tabs: {
+      get: async id => {
+        const found = tabsList.find(t => t.id === id);
+        if (!found) throw Error('No tab');
+        return found;
+      },
+      query: async query => {
+        if (query.active && query.windowId != null) return tabsList.filter(t => t.active && t.windowId === query.windowId);
+        if (query.windowId != null) return tabsList.filter(t => t.windowId === query.windowId);
+        return tabsList;
+      },
+      onActivated: {addListener() {}},
+      onUpdated: {addListener() {}},
+      onRemoved: {addListener() {}}
+    },
+    windows: {
+      get: async id => ({id, type: 'normal'}),
+      onFocusChanged: {addListener() {}}
+    }
+  };
+  try {
+    const wm = installWindowManager();
+    // Active tab is index.html?surface=tab and nothing remembered yet -> picks most recent http(s) tab (#3)
+    const fallback = await wm.source(10);
+    assert.equal(fallback.tab?.id, 3);
+    assert.equal(fallback.tab?.url, 'https://recent.test/video');
+
+    // Explicit remember(2) overrides to tab #2 even when tab #4 is active
+    const remembered = await wm.remember(2);
+    assert.equal(remembered?.id, 2);
+    const afterRemember = await wm.source(10);
+    assert.equal(afterRemember.tab?.id, 2);
+
+    // Remembering a non-http(s) tab is ignored
+    assert.equal(await wm.remember(4), null);
+    assert.equal((await wm.source(10)).tab?.id, 2);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+test('message-router handles open-extension-tab, mf-tab-get, and mf-tab-send with sameExtension guard', async () => {
+  const prevChrome = globalThis.chrome;
+  const tabUrl = 'chrome-extension://ext-id/src/pages/popup/index.html?surface=tab';
+  let openTabs = [{id: 5, windowId: 1, url: 'https://video.test/watch'}];
+  const rememberedIds = [];
+  const createdTabs = [];
+  const updatedTabs = [];
+  const sentToTabs = [];
+
+  globalThis.chrome = {
+    runtime: {
+      id: 'ext-id',
+      lastError: null,
+      getURL: p => `chrome-extension://ext-id/${p}`
+    },
+    tabs: {
+      query: async ({windowId} = {}) => openTabs.filter(t => windowId == null || t.windowId === windowId),
+      get: async id => openTabs.find(t => t.id === id) || null,
+      create: async opts => {
+        const tab = {id: 50 + createdTabs.length, windowId: opts.windowId ?? 1, ...opts};
+        createdTabs.push(tab);
+        openTabs.push(tab);
+        return tab;
+      },
+      update: async (id, opts) => {
+        updatedTabs.push({id, opts});
+        const found = openTabs.find(t => t.id === id);
+        if (found) Object.assign(found, opts);
+        return found;
+      },
+      sendMessage: (tabId, payload, cb) => {
+        sentToTabs.push({tabId, payload});
+        cb({videoInfos: [{videoUrl: 'https://cdn.test/v.mp4', format: 'mp4', quality: 720}]});
+      }
+    }
+  };
+  try {
+    const routes = buildQueueRoutes({
+      getReady: async () => {},
+      active: new Map(),
+      windowManager: {
+        source: async () => ({tab: openTabs[0]}),
+        remember: async id => { rememberedIds.push(id); }
+      },
+      discovery: {snapshot: () => [], report() {}},
+      headerRules: {},
+      offscreen: {},
+      profileBatch: {},
+      queueStorage: {get: async () => ({tasks: []})},
+      historyStorage: {get: async () => ({records: []})},
+      settingsStorage: {get: async () => ({})},
+      admit: async () => '1',
+      serial: async (_id, fn) => fn(),
+      pause: async () => {},
+      resume: async () => {},
+      remove: async () => {},
+      patch: async () => {},
+      schedule: async () => {},
+      getSchedulingPromise: () => null,
+      fetchResource: async () => '',
+      fetchText: async () => '',
+      notify: () => {}
+    });
+    const router = createMessageRouter(routes);
+    const dispatch = (msg, sender = {id: 'ext-id', tab: {id: 5, windowId: 1}}) =>
+      new Promise(resolve => {
+        const handled = router(msg, sender, response => resolve({handled, response}));
+        if (!handled) resolve({handled: false, response: undefined});
+      });
+
+    // Foreign sender rejected
+    assert.equal((await dispatch({type: 'open-extension-tab', sourceTabId: 5}, {id: 'evil'})).handled, false);
+    assert.equal((await dispatch({type: 'mf-tab-get', tabId: 5}, {id: 'evil'})).handled, false);
+    assert.equal((await dispatch({type: 'mf-tab-send', tabId: 5, payload: {command: 'get_video_info'}}, {id: 'evil'})).handled, false);
+
+    // rememberOnly records sourceTabId without opening a tab
+    const remOnly = await dispatch({type: 'open-extension-tab', sourceTabId: 5, rememberOnly: true}, {id: 'ext-id'});
+    assert.equal(remOnly.response.success, true);
+    assert.deepEqual(rememberedIds, [5]);
+    assert.equal(createdTabs.length, 0);
+
+    // First open-extension-tab creates index.html?surface=tab
+    const opened = await dispatch({type: 'open-extension-tab', sourceTabId: 5}, {id: 'ext-id', tab: {id: 5, windowId: 1}});
+    assert.equal(opened.response.success, true);
+    assert.equal(opened.response.tab.url, tabUrl);
+    assert.equal(createdTabs.length, 1);
+
+    // Second open-extension-tab focuses existing tab instead of creating a duplicate
+    const focused = await dispatch({type: 'open-extension-tab', sourceTabId: 5}, {id: 'ext-id', tab: {id: 5, windowId: 1}});
+    assert.equal(focused.response.success, true);
+    assert.equal(createdTabs.length, 1);
+    assert.deepEqual(updatedTabs, [{id: 50, opts: {active: true}}]);
+
+    // mf-tab-get & mf-tab-send proxy for unblessed overlay iframes
+    const gotTab = await dispatch({type: 'mf-tab-get', tabId: 5}, {id: 'ext-id'});
+    assert.equal(gotTab.response.success, true);
+    assert.equal(gotTab.response.tab.url, 'https://video.test/watch');
+
+    const sentTab = await dispatch({type: 'mf-tab-send', tabId: 5, payload: {command: 'get_video_info'}}, {id: 'ext-id'});
+    assert.equal(sentTab.response.success, true);
+    assert.equal(sentTab.response.result.videoInfos[0].videoUrl, 'https://cdn.test/v.mp4');
+    assert.deepEqual(sentToTabs, [{tabId: 5, payload: {command: 'get_video_info'}}]);
+  } finally {
+    globalThis.chrome = prevChrome;
+  }
+});
+
+// --- autoResumePaused & historySync / visitedTracker queue-manager & router tests ---
+
+async function createAutoResumeHarness(initialTasks, {limit = 1, autoResumePaused = false, savedState = {}, historySync = null, visitedTracker = null} = {}) {
+  const {chromeMock} = createChromeMock();
+  globalThis.chrome = chromeMock;
+  if (Object.keys(savedState).length) await chromeMock.storage.local.set(savedState);
+  let list = structuredClone(initialTasks);
+  const engines = [];
+  const addedRecords = [];
+  const removedHistory = [];
+  let clearedHistory = 0;
+
+  class MockHls {
+    constructor(cb) {
+      this.cb = cb;
+      this.tsUrlList = ['seg'];
+      engines.push(this);
+    }
+    start() { this.started = true; }
+    async pauseSoft() {}
+    resume() {}
+    getBytesReceived() { return 256; }
+    destroy() {}
+  }
+
+  const queueStorage = {
+    get: async () => ({tasks: structuredClone(list)}),
+    getSnapshot: () => ({tasks: list}),
+    subscribe() {},
+    enqueue: async value => {
+      const id = String(list.length + 100);
+      list.push({...value, id, status: 'queued', createdAt: Number(id), opfsCacheFileName: id});
+      return id;
+    },
+    updateTask: async (id, value) => {
+      list = list.map(t => t.id === id ? {...t, ...value} : t);
+    },
+    removeTask: async id => {
+      list = list.filter(t => t.id !== id);
+    }
+  };
+  const historyStorage = {
+    get: async () => ({records: addedRecords}),
+    addRecord: async (fileName, url, pageUrl, metadata = {}) => {
+      const rec = {id: metadata.taskId || String(addedRecords.length + 1), fileName, url, pageUrl, ...metadata, updatedAt: Date.now()};
+      addedRecords.push(rec);
+      return rec;
+    },
+    removeRecord: async id => { removedHistory.push(id); },
+    clearAll: async () => { clearedHistory++; }
+  };
+
+  let currentAutoResume = autoResumePaused;
+  let currentLimit = limit;
+  const manager = installQueueManager({
+    queueStorage,
+    historyStorage,
+    settingsStorage: {
+      get: async () => ({maxConcurrentTasks: currentLimit, maxPendingTasks: 0, autoResumePaused: currentAutoResume}),
+      subscribe() {}
+    },
+    visitedTracker,
+    historySync,
+    HlsDownloader: MockHls,
+    registerBlob() {},
+    bindBlob() {},
+    clearBlob() {},
+    formatFilename: n => n,
+    withSubdir: n => n
+  });
+  await manager.ready;
+  return {
+    manager,
+    engines,
+    chromeMock,
+    tasks: () => list,
+    addedRecords,
+    removedHistory,
+    getClearedHistory: () => clearedHistory,
+    setAutoResume: v => { currentAutoResume = v; },
+    setLimitValue: v => { currentLimit = v; }
+  };
+}
+
+test('autoResumePaused OFF leaves paused tasks paused on completion', async () => {
+  const h = await createAutoResumeHarness([
+    makeTask('1', {createdAt: 1}),
+    makeTask('2', {status: 'paused', createdAt: 2})
+  ], {limit: 1, autoResumePaused: false});
+
+  assert.equal(h.engines.length, 1);
+  h.engines[0].cb.onComplete();
+  await until(() => h.tasks().length === 1);
+  await sleep(20);
+  assert.equal(h.tasks()[0].status, 'paused');
+  assert.equal(h.engines.length, 1);
+  await h.manager.remove('2');
+});
+
+test('autoResumePaused ON resumes only the oldest eligible paused task on completion, respecting queued priority and batch pauses', async () => {
+  const batch = {id: 'paused-batch', profileKey: 'creator', status: 'complete', batchPaused: true, total: 1, processed: 1, enqueued: 1, skipped: 0, failed: 0};
+  const h = await createAutoResumeHarness([
+    makeTask('1', {createdAt: 1}),
+    makeTask('2', {status: 'paused', batchId: 'paused-batch', createdAt: 2}),
+    makeTask('3', {status: 'paused', createdAt: 3}),
+    makeTask('4', {status: 'paused', createdAt: 4})
+  ], {limit: 1, autoResumePaused: true, savedState: {profileBatchState: batch}});
+
+  assert.equal(h.engines.length, 1);
+  h.engines[0].cb.onComplete();
+  await until(() => h.tasks().find(t => t.id === '3')?.status === 'downloading');
+  assert.equal(h.tasks().find(t => t.id === '2').status, 'paused', 'batch-paused task must be skipped');
+  assert.equal(h.tasks().find(t => t.id === '4').status, 'paused', 'only 1 paused task resumes per completion');
+
+  // If a queued task is already waiting, it claims the freed slot and paused task 4 stays paused.
+  await h.manager.pause('4').catch(() => {});
+  h.tasks().push(makeTask('5', {status: 'queued', createdAt: 5}));
+  h.engines[1].cb.onComplete();
+  await until(() => h.tasks().find(t => t.id === '5')?.status === 'downloading');
+  await sleep(20);
+  assert.equal(h.tasks().find(t => t.id === '4').status, 'paused', 'queued tasks must claim slots before paused tasks');
+
+  await h.manager.remove('5');
+  await h.manager.remove('4');
+  await h.manager.remove('2');
+});
+
+test('autoResumePaused does NOT trigger on failed() or remove() or when limit is 0', async () => {
+  const h = await createAutoResumeHarness([
+    makeTask('1', {createdAt: 1}),
+    makeTask('2', {createdAt: 2}),
+    makeTask('3', {status: 'paused', createdAt: 3})
+  ], {limit: 2, autoResumePaused: true});
+
+  assert.equal(h.engines.length, 2);
+  // Permanent failure must not auto-resume task 3.
+  h.engines[0].cb.onError(Object.assign(Error('HTTP 403'), {status: 403, code: 'HTTP'}));
+  await until(() => h.tasks().find(t => t.id === '1')?.status === 'error');
+  await sleep(20);
+  assert.equal(h.tasks().find(t => t.id === '3').status, 'paused');
+
+  // Manual remove must not auto-resume task 3.
+  await h.manager.remove('2');
+  await sleep(20);
+  assert.equal(h.tasks().find(t => t.id === '3').status, 'paused');
+
+  // Limit 0 prevents auto-resume even if another task completes.
+  h.setLimitValue(0);
+  h.tasks().push(makeTask('4', {status: 'queued', createdAt: 4}));
+  // Re-enable limit=1 temporarily to start task 4, then drop limit=0 before completion.
+  h.setLimitValue(1);
+  await h.manager.schedule();
+  await until(() => h.engines.length === 3);
+  h.setLimitValue(0);
+  h.engines[2].cb.onComplete();
+  await until(() => !h.tasks().some(t => t.id === '4'));
+  await sleep(20);
+  assert.equal(h.tasks().find(t => t.id === '3').status, 'paused');
+
+  await h.manager.remove('1');
+  await h.manager.remove('3');
+});
+
+test('queue-manager & message-router hook historySync (non-blocking) and visitedTracker routes', async () => {
+  const pushed = [];
+  const deleted = [];
+  let cleared = 0;
+  const historySync = {
+    async pushRecord(rec) { pushed.push(rec); throw Error('offline'); },
+    async pushDelete(id) { deleted.push(id); throw Error('offline'); },
+    async pushClear() { cleared++; },
+    async testConnection({url, token}) { return {ok: true, backend: 'json', count: url && token ? 2 : 0, error: ''}; },
+    async syncNow() { return {ok: true, syncedCount: 3, lastSyncedAt: 12345, backend: 'json', error: ''}; }
+  };
+  const visitedTracker = {
+    async checkVisitedVideos(urls) { return {visitedKeys: urls.map(u => `key:${u}`)}; }
+  };
+
+  const h = await createAutoResumeHarness([makeTask('1')], {limit: 1, historySync, visitedTracker});
+  h.engines[0].cb.onComplete();
+  await until(() => h.tasks().length === 0);
+  assert.equal(h.addedRecords.length, 1);
+  assert.equal(pushed.length, 1);
+  assert.equal(pushed[0].id, '1');
+
+  const visitedRes = await sendRuntime(h.chromeMock, {type: 'check-visited-videos', urls: ['https://a.test/v1']}, {id: 'ext-test-id'});
+  assert.equal(visitedRes.value.success, true);
+  assert.deepEqual(visitedRes.value.visitedKeys, ['key:https://a.test/v1']);
+
+  const testRes = await sendRuntime(h.chromeMock, {type: 'history-sync-test', url: 'http://127.0.0.1:4789', token: 'abc'}, {id: 'ext-test-id'});
+  assert.equal(testRes.value.ok, true);
+  assert.equal(testRes.value.backend, 'json');
+  assert.equal(testRes.value.count, 2);
+
+  const syncRes = await sendRuntime(h.chromeMock, {type: 'history-sync-now'}, {id: 'ext-test-id'});
+  assert.equal(syncRes.value.ok, true);
+  assert.equal(syncRes.value.syncedCount, 3);
+
+  const delRes = await sendRuntime(h.chromeMock, {type: 'download-history-remove', recordId: 'rec-99'}, {id: 'ext-test-id'});
+  assert.equal(delRes.value.success, true);
+  assert.deepEqual(h.removedHistory, ['rec-99']);
+  assert.deepEqual(deleted, ['rec-99']);
+
+  const clearRes = await sendRuntime(h.chromeMock, {type: 'download-history-clear'}, {id: 'ext-test-id'});
+  assert.equal(clearRes.value.success, true);
+  assert.equal(h.getClearedHistory(), 1);
+  assert.equal(cleared, 1);
+});
+
+test('queue-manager persists totalBytes and totalBytesEstimated on progress and locks exact size when outputBytes arrives', async () => {
+  const h = await createQueueHarness([makeTask('1')], {limit: 1});
+  assert.equal(h.tasks()[0].status, 'downloading');
+
+  h.engines[0].cb.onProgress({
+    progress: 25,
+    finishNum: 5,
+    targetSegment: 20,
+    bytesReceived: 250000,
+    totalBytes: 1000000.4,
+    totalBytesEstimated: true
+  });
+  await until(() => h.tasks()[0].totalBytes === 1000000);
+  assert.equal(h.tasks()[0].totalBytes, 1000000);
+  assert.equal(h.tasks()[0].totalBytesEstimated, true);
+
+  h.engines[0].cb.onProgress({
+    progress: 94,
+    phase: 'saving',
+    isFileDownloading: true,
+    bytesReceived: 980000,
+    outputBytes: 980000,
+    outputCacheFileName: '1.converted.mp4'
+  });
+  await sleep(10);
+  assert.equal(h.tasks()[0].totalBytes, 980000);
+  assert.equal(h.tasks()[0].outputBytes, 980000);
+  assert.equal(h.tasks()[0].totalBytesEstimated, false);
+
+  await h.manager.remove('1');
+});
+
+test('eta.js formatDuration, taskBytesInfo, estimateTaskEta, and summarizeQueueMetrics handle all edge cases', () => {
+  // formatDuration
+  assert.equal(formatDuration(0), '');
+  assert.equal(formatDuration(-5), '');
+  assert.equal(formatDuration(NaN), '');
+  assert.equal(formatDuration(Infinity), '');
+  assert.equal(formatDuration(100 * 86400), '');
+  assert.equal(formatDuration(0.4), '< 1s');
+  assert.equal(formatDuration(42), '42s');
+  assert.equal(formatDuration(185), '3m 05s');
+  assert.equal(formatDuration(4320), '1h 12m');
+  assert.equal(formatDuration(2 * 86400 + 4 * 3600), '2d 4h');
+
+  // taskBytesInfo
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 400, totalBytes: 1000, totalBytesEstimated: false}),
+    {downloadedBytes: 400, totalBytes: 1000, estimated: false, remainingBytes: 600}
+  );
+  // Clamps downloadedBytes <= totalBytes
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 1200, totalBytes: 1000, totalBytesEstimated: true}),
+    {downloadedBytes: 1000, totalBytes: 1000, estimated: true, remainingBytes: 0}
+  );
+  // outputReady / outputBytes locks exact size
+  assert.deepEqual(
+    taskBytesInfo({fetchedBytes: 900, totalBytes: 1200, totalBytesEstimated: true, outputBytes: 1050, outputReady: true}),
+    {downloadedBytes: 1050, totalBytes: 1050, estimated: false, remainingBytes: 0}
+  );
+  // Legacy HLS fallback via finishNum / targetSegment
+  assert.deepEqual(
+    taskBytesInfo({format: 'm3u8', cachedBytes: 500, finishNum: 2, targetSegment: 10}),
+    {downloadedBytes: 500, totalBytes: 2500, estimated: true, remainingBytes: 2000}
+  );
+
+  // estimateTaskEta
+  assert.equal(estimateTaskEta({status: 'error', totalBytes: 1000, downloadSpeed: 100}), null);
+  assert.equal(estimateTaskEta({status: 'retrying', totalBytes: 1000, downloadSpeed: 100}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', phase: 'saving', totalBytes: 1000, downloadSpeed: 100}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', phase: 'converting', totalBytes: 1000, downloadSpeed: 100}), null);
+  assert.equal(estimateTaskEta({status: 'downloading', isFileDownloading: true, totalBytes: 1000, downloadSpeed: 100}), null);
+  assert.deepEqual(
+    estimateTaskEta({status: 'downloading', fetchedBytes: 200, totalBytes: 1000, downloadSpeed: 200}),
+    {seconds: 4, estimated: false, basedOnQueueSpeed: false}
+  );
+  // Undershooting HLS estimate falls back to segment average when segments remain
+  assert.deepEqual(
+    estimateTaskEta({status: 'downloading', format: 'm3u8', fetchedBytes: 1200, totalBytes: 1000, totalBytesEstimated: true, finishNum: 5, targetSegment: 10, downloadSpeed: 100}),
+    {seconds: 10, estimated: true, basedOnQueueSpeed: false}
+  );
+  // Queued/paused with fallbackSpeed
+  assert.deepEqual(
+    estimateTaskEta({status: 'queued', totalBytes: 1000}, {fallbackSpeed: 250}),
+    {seconds: 4, estimated: true, basedOnQueueSpeed: true}
+  );
+  assert.deepEqual(
+    estimateTaskEta({status: 'paused', cachedBytes: 200, totalBytes: 1000}, {fallbackSpeed: 200}),
+    {seconds: 4, estimated: true, basedOnQueueSpeed: true}
+  );
+  assert.equal(estimateTaskEta({status: 'queued', totalBytes: 1000}, {fallbackSpeed: 0}), null);
+
+  // summarizeQueueMetrics: parallel-aware max(slowestActiveEta, totalRemaining / aggregateSpeed)
+  const parallel = summarizeQueueMetrics([
+    {status: 'downloading', fetchedBytes: 0, totalBytes: 1000, downloadSpeed: 100}, // 10s
+    {status: 'downloading', fetchedBytes: 0, totalBytes: 200, downloadSpeed: 10},   // 20s (slowest)
+    {status: 'paused', fetchedBytes: 0, totalBytes: 5000, downloadSpeed: 0},        // excluded from ETA
+    {status: 'error', fetchedBytes: 0, totalBytes: 9000, downloadSpeed: 0}          // excluded from ETA & size
+  ]);
+  assert.equal(parallel.aggregateSpeed, 110);
+  assert.equal(parallel.avgActiveSpeed, 55);
+  assert.equal(parallel.activeTransferCount, 2);
+  assert.equal(parallel.totalKnownBytes, 6200);
+  assert.equal(parallel.sizedCount, 3);
+  assert.equal(parallel.unsizedCount, 0);
+  assert.equal(parallel.totalEtaSeconds, 20);
+  assert.equal(parallel.totalEtaPartial, false);
+
+  // With queued sized + unsized tasks
+  const withQueued = summarizeQueueMetrics([
+    {status: 'downloading', fetchedBytes: 0, totalBytes: 1000, downloadSpeed: 100}, // 10s
+    {status: 'queued', totalBytes: 2000},                                           // adds 2000B -> 3000/100 = 30s
+    {status: 'queued', totalBytes: 0}                                               // unsized -> partial = true
+  ]);
+  assert.equal(withQueued.totalEtaSeconds, 30);
+  assert.equal(withQueued.totalEtaEstimated, true);
+  assert.equal(withQueued.totalEtaPartial, true);
+  assert.equal(withQueued.totalBytesPartial, true);
+  assert.equal(withQueued.sizedCount, 2);
+  assert.equal(withQueued.unsizedCount, 1);
 });

@@ -6,6 +6,21 @@ export function isXPage(value) {
   catch { return false; }
 }
 
+const X_PROFILE_EXCLUDED = new Set([
+  'home', 'explore', 'search', 'i', 'settings', 'messages', 'notifications',
+  'compose', 'login', 'logout', 'signup', 'tos', 'privacy', 'intent', 'hashtag',
+  'share', 'jobs', 'premium', 'communities', 'lists', 'bookmarks'
+]);
+
+export function isXProfileUrl(value) {
+  if (!isXPage(value)) return false;
+  const url = new URL(value);
+  if (/\/status\//i.test(url.pathname)) return false;
+  const match = url.pathname.match(/^\/([A-Za-z0-9_]{1,32})(?:\/(?:media|likes|highlights))?\/?$/i);
+  if (!match) return false;
+  return !X_PROFILE_EXCLUDED.has(match[1].toLowerCase());
+}
+
 export function xPost(value) {
   if (!isXPage(value)) return null;
   const url = new URL(value);
@@ -29,18 +44,80 @@ function thumbnailUrl(value) {
   return '';
 }
 
+const MAX_VISITED = 50000;
+const MAX_DEPTH = 32;
+
+function bindingValue(bindings, key) {
+  if (!bindings) return '';
+  if (Array.isArray(bindings)) {
+    const entry = bindings.find(item => item?.key === key);
+    return entry?.value?.string_value ?? entry?.value?.image_value?.url ?? '';
+  }
+  if (typeof bindings === 'object') {
+    const entry = bindings[key];
+    return typeof entry === 'string' ? entry : (entry?.string_value ?? entry?.image_value?.url ?? '');
+  }
+  return '';
+}
+
+function cardMedia(value) {
+  const card = value?.card;
+  if (!card || typeof card !== 'object') return [];
+  const bindings = card.legacy?.binding_values || card.binding_values;
+  if (!bindings) return [];
+  const unified = bindingValue(bindings, 'unified_card');
+  if (typeof unified === 'string' && unified && unified.length <= 2 * 1024 * 1024) {
+    try {
+      const parsed = JSON.parse(unified);
+      const entities = parsed?.media_entities;
+      if (entities && typeof entities === 'object') {
+        const ordered = [];
+        const seenIds = new Set();
+        const components = parsed.component_objects;
+        if (components && typeof components === 'object') {
+          for (const [compKey, comp] of Object.entries(components)) {
+            const mediaId = comp?.data?.id == null ? '' : String(comp.data.id);
+            if (/^media(?:_|$)/i.test(compKey) && mediaId && Object.prototype.hasOwnProperty.call(entities, mediaId) && !seenIds.has(mediaId)) {
+              seenIds.add(mediaId);
+              ordered.push(entities[mediaId]);
+            }
+          }
+        }
+        for (const [mediaId, entity] of Object.entries(entities)) {
+          if (!seenIds.has(mediaId)) ordered.push(entity);
+        }
+        const videos = ordered.filter(item => ['video', 'animated_gif'].includes(item?.type));
+        if (videos.length) return videos;
+      }
+    } catch {}
+  }
+  const streamUrl = xMediaUrl(bindingValue(bindings, 'player_stream_url'));
+  if (streamUrl) {
+    const thumb = bindingValue(bindings, 'player_image_original')
+      || bindingValue(bindings, 'player_image_large')
+      || bindingValue(bindings, 'player_image')
+      || bindingValue(bindings, 'thumbnail_image_original')
+      || '';
+    return [{type:'video', media_url_https:thumb, video_info:{variants:[{url:streamUrl}]}}];
+  }
+  return [];
+}
+
 export function extractXMedia(payload,pageUrl) {
   const post=xPost(pageUrl);
   if(!post)return [];
-  const found=new Map(), pending=[{value:payload,depth:0}];
+  const found=new Map(), pending=[{value:payload,depth:0}], seen=new WeakSet();
   let visited=0;
-  while(pending.length && visited++<10000){
+  while(pending.length && visited++<MAX_VISITED){
     const {value,depth}=pending.pop();
-    if(!value || typeof value!=='object' || depth>32)continue;
+    if(!value || typeof value!=='object' || depth>MAX_DEPTH || seen.has(value))continue;
+    seen.add(value);
     const legacy=value.legacy || value;
     if(String(value.rest_id || value.id_str || legacy.id_str || '')===post.id){
-      const media=legacy.extended_entities?.media || value.mediaDetails || legacy.entities?.media || [];
-      const videos=Array.isArray(media) ? media.filter(item=>['video','animated_gif'].includes(item?.type)) : [];
+      const rawMedia=[legacy.extended_entities?.media,value.mediaDetails,legacy.entities?.media].find(arr=>Array.isArray(arr) && arr.length) || [];
+      const media=(Array.isArray(rawMedia) ? rawMedia : []).map(item=>item?.media_results?.result || item);
+      let videos=media.filter(item=>['video','animated_gif'].includes(item?.type));
+      if(!videos.length)videos=cardMedia(value);
       const item=videos[post.index-1], info=item?.video_info || item?.video || item?.media_info;
       const title=`X ${post.id} - ${String(legacy.full_text || value.text || '').replace(/\s+/g,' ').trim().slice(0,160) || 'Video'}${videos.length>1?' - Video '+post.index:''}`;
       const thumbnail=thumbnailUrl(item?.media_url_https || item?.poster || item?.media_url);

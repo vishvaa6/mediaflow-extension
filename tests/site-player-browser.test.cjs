@@ -95,7 +95,7 @@ function scrambleKvsHash(realHash,licenseCode,computeKvsLicenseToken){
     {page:'https://blob-hls.test/watch',
       html:preview+'<div class="video-js"><video width="420" height="240" preload="none" src="blob:https://blob-hls.test/stream"></video></div>',
       mount:'.video-js',expectedChoices:['1080p HLS','720p HLS'],quality:'1080p HLS',url:'https://cdn.hls.test/1080/list.m3u8',
-      expectLitLabel:'720p HLS',
+      expectLitLabel:'1080p HLS',
       snapshot:{pageUrl:'https://blob-hls.test/watch',videoInfos:[
         {videoUrl:'https://cdn.hls.test/720/list.m3u8',format:'m3u8',quality:720},
         {videoUrl:'https://cdn.hls.test/master.m3u8',format:'m3u8',quality:'Auto'}
@@ -235,7 +235,7 @@ function scrambleKvsHash(realHash,licenseCode,computeKvsLicenseToken){
       );
       document.getElementById('main').dispatchEvent(new Event('loadedmetadata',{bubbles:true}));
     });
-    await page.waitForFunction(()=>document.querySelector('.mediaflow-download-quality span')?.textContent==='720p HLS');
+    await page.waitForFunction(()=>document.querySelector('.mediaflow-download-quality span')?.textContent==='1080p HLS');
     await domPill.locator('.mediaflow-download').hover();
     await domPill.locator('.mediaflow-download-quality').click();
     await domPill.getByRole('button',{name:'1080p HLS',exact:true}).click();

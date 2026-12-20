@@ -9,6 +9,7 @@ import {
   parseJsObjectLiteral,
   parseJsArrayLiteral
 } from './kvs-media.js';
+import {extractXhamsterInitials} from './xhamster-media.js';
 
 export {decodeMediaText, mediaHeight, mediaFormat};
 export function jsonAssignment(html,pattern) {
@@ -120,25 +121,46 @@ export function extractMedia(html) {
     const q=object.quality || object.label || object.height || object.res || object.size || quality;
     if(object.videoUrl && /^(?:mp4|webm|hls|m3u8)$/i.test(String(object.format || '')))addMindGeekDef(object,q);
     for(const [key,value]of Object.entries(object)){
+      if(key==='xplayerSettings' && value && typeof value==='object')continue;
       if((key==='dataEncodings' || key==='encodings') && Array.isArray(value)){addEncodingsArray(value,q);continue;}
-      const nextFormat=/^(?:hls|m3u8)$/i.test(key) ? 'm3u8' : formatHint;
-      if(typeof value==='string' && /^(?:file|src|url|video_?url|contentUrl|hls|m3u8|stream|chromecastSource|filename|manifest)$/i.test(key)){
+      const nextFormat=/^(?:hls|m3u8)(?:_?url)?$/i.test(key) ? 'm3u8' : formatHint;
+      if(typeof value==='string' && /^(?:file|src|url|video_?url|video_?src|contentUrl|hls(?:_?url)?|m3u8(?:_?url)?|stream(?:_?url)?|chromecastSource|filename|manifest(?:_?url)?|playlist(?:_?url)?)$/i.test(key)){
         const decoded=decodeMediaText(value);
         if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(decoded) || (nextFormat==='m3u8' && /^(?:https?:)?\/\//i.test(decoded)))add(value,q,object.type || object.format || nextFormat);
       }else if(value && typeof value==='object')visit(value,mediaHeight(key) || q,depth+1,nextFormat);
     }
   };
-  for(const match of html.matchAll(/<script\b[^>]*type=["']application\/(?:ld\+)?json["'][^>]*>([\s\S]*?)<\/script>/gi))try{visit(JSON.parse(match[1]));}catch{}
-  for(const pattern of [/(?:window\.)?initials\s*=\s*/,/(?:window\.)?page_params\s*=\s*/,/(?:window\.)?__PRELOADED_STATE__\s*=\s*/])visit(jsonAssignment(html,pattern));
+  for(const match of html.matchAll(/<script\b[^>]*type=["']application\/(?:ld\+)?json["'][^>]*>([\s\S]*?)<\/script>/gi)){
+    try{
+      const parsed=JSON.parse(match[1]);
+      if(parsed && typeof parsed==='object' && (parsed.xplayerSettings || parsed.videoModel)){
+        for(const def of extractXhamsterInitials(parsed))add(def.videoUrl,def.quality,def.format);
+      }else{
+        visit(parsed);
+      }
+    }catch{}
+  }
+  const initials=jsonAssignment(html,/(?:window\.)?initials\s*=\s*/);
+  if(initials && typeof initials==='object'){
+    if(initials.xplayerSettings || initials.videoModel){
+      for(const def of extractXhamsterInitials(initials))add(def.videoUrl,def.quality,def.format);
+    }else{
+      visit(initials);
+    }
+  }
+  for(const pattern of [/(?:window\.)?page_params\s*=\s*/,/(?:window\.)?__PRELOADED_STATE__\s*=\s*/])visit(jsonAssignment(html,pattern));
   const visitConfig=(node,fallbackQuality=0,depth=0)=>{
     if(!node || typeof node!=='object' || depth>8)return;
     if(Array.isArray(node)){node.forEach(item=>visitConfig(item,fallbackQuality,depth+1));return;}
     const q=node.quality || node.label || node.res || node.size || node.height || node.title || fallbackQuality;
     const typeHint=typeof node.type==='string'?node.type:typeof node.format==='string'?node.format:'';
     for(const [key,value]of Object.entries(node)){
-      if(/^(?:file|src|url|video_?url|hls|m3u8)$/i.test(key) && typeof value==='string'){
+      if(/^(?:file|src|url|video_?url|video_?src|hls(?:_?url)?|m3u8(?:_?url)?|stream(?:_?url)?|manifest(?:_?url)?|playlist(?:_?url)?)$/i.test(key) && typeof value==='string'){
         const decoded=decodeMediaText(value).trim();
-        if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(decoded) || /video\/|mpegurl|m3u8|^hls$/i.test(typeHint))add(decoded,q,typeHint || (/hls|m3u8/i.test(key)?'m3u8':''));
+        const keyHls=/^(?:hls|m3u8)(?:_?url)?$/i.test(key);
+        if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(decoded) || /video\/|mpegurl|m3u8|^hls$/i.test(typeHint) || (keyHls && /^(?:https?:)?\/\//i.test(decoded))){
+          add(decoded,q,typeHint || (keyHls?'m3u8':''));
+        }
       }else if(value && typeof value==='object' && !/poster|thumb|preview|ad|vast|track|sprite/i.test(key)){
         visitConfig(value,mediaHeight(key) || q,depth+1);
       }
@@ -149,9 +171,24 @@ export function extractMedia(html) {
     const parsed=parseJsArrayLiteral(html,offset) || parseJsObjectLiteral(html,offset);
     if(parsed)visitConfig(parsed);
   }
-  // Quoted media fields in JW Player, Video.js and similar configurations.
-  for(const match of html.matchAll(/(?:["'](?:file|src|contentUrl|video_?url|hls|m3u8)["']|\b(?:file|src|hls|m3u8))\s*[:=]\s*(["'])((?:\\.|(?!\1)[^\\\r\n])*?)\1/gi)){
-    const url=decodeMediaText(match[2]);if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(url))add(url);
+  // Quoted media fields in JW Player, Video.js, Hls.js and similar configurations.
+  for(const match of html.matchAll(/(?:["'](file|src|contentUrl|video_?url|video_?src|hls(?:_?url)?|m3u8(?:_?url)?|stream_?url|manifest_?url|playlist_?url)["']|\b(file|src|contentUrl|video_?url|video_?src|hls(?:_?url)?|m3u8(?:_?url)?|stream_?url|manifest_?url|playlist_?url))\s*[:=]\s*(["'])((?:\\.|(?!\3)[^\\\r\n])*?)\3/gi)){
+    const keyName=match[1] || match[2] || '';
+    const url=decodeMediaText(match[4]);
+    const isHlsKey=/^(?:hls|m3u8)/i.test(keyName);
+    if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(url)){
+      add(url);
+    }else if(isHlsKey && /^(?:https?:)?\/\//i.test(url) && !/\.(?:jpe?g|png|gif|webp|avif|svg|css|js|html?|vtt|ts)(?:[?#]|$)/i.test(url)){
+      add(url,0,'m3u8');
+    }
+  }
+  for(const match of html.matchAll(/\.loadSource\(\s*(['"])((?:\\.|(?!\1)[^\\\r\n])*?)\1\s*\)/gi)){
+    const url=decodeMediaText(match[2]);
+    if(/\.(?:m3u8|mp4|webm)\/?(?:[?#]|$)/i.test(url)){
+      add(url);
+    }else if(/^(?:https?:)?\/\//i.test(url) && !/\.(?:jpe?g|png|gif|webp|avif|svg|css|js|html?|vtt|ts)(?:[?#]|$)/i.test(url)){
+      add(url,0,'m3u8');
+    }
   }
   const kvsTitle=extractKvsFlashvars(html)?.video_title;
   const title=decodeMediaText(flashvars?.video_title || kvsTitle || html.match(/<title[^>]*>([^<]+)<\/title>/i)?.[1] || '');

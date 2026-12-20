@@ -1,3 +1,5 @@
+import {isRecognizedSiteWatchPage} from './top-sites-registry.js';
+
 // Shared by the offscreen document and content scripts. Never execute page scripts.
 export function httpUrl(value, base) {
   if (!value || !String(value).trim()) return '';
@@ -9,7 +11,7 @@ export function httpUrl(value, base) {
 
 export function creatorRoot(value) {
   const url = new URL(value);
-  const match = url.pathname.match(/^\/(?:model|models|pornstar|channels?|users?|profiles?|creators?)\/[^/]+/i);
+  const match = url.pathname.match(/^\/(?:model|models|pornstars?|channels?|users?|profiles?|creators?)\/[^/]+/i);
   return match ? match[0].replace(/\/$/, '') : url.pathname.replace(/\/videos(?:\/.*)?$|\/\d+\/?$/i, '').replace(/\/$/, '');
 }
 
@@ -20,7 +22,7 @@ export function cardOwner(link,baseUrl=link.ownerDocument.baseURI) {
   let parent=link.parentElement,candidate=link;
   for(let depth=0;parent && depth<4;depth++,parent=parent.parentElement){
     if(parent.matches('body,main,section,ul,ol,nav'))break;
-    if(parent.querySelector('img,video') && [...parent.querySelectorAll('a[href]')].filter(a=>/view_video\.php|\/videos?[./]/.test(a.getAttribute('href'))).every(a=>{
+    if(parent.querySelector('img,video') && [...parent.querySelectorAll('a[href]')].filter(a=>/view_video\.php|\/videos?[./]|\/movies\/|\/moments\//.test(a.getAttribute('href'))).every(a=>{
       try{const one=new URL(a.getAttribute('href'),baseUrl),two=new URL(link.getAttribute('href'),baseUrl);return one.pathname===two.pathname && one.searchParams.get('viewkey')===two.searchParams.get('viewkey');}catch{return false;}
     }))candidate=parent;
     else if(parent.querySelector('img,video'))break;
@@ -29,11 +31,14 @@ export function cardOwner(link,baseUrl=link.ownerDocument.baseURI) {
 }
 export function profileVideoElements(doc,baseUrl) {
   const base = new URL(baseUrl), result = [];
-  for (const link of doc.querySelectorAll('a[href*="view_video.php"], a[href*="/video"]')) {
+  for (const link of doc.querySelectorAll('a[href*="view_video.php"], a[href*="/video"], a[href*="/movies/"], a[href*="/moments/"]')) {
     const url = httpUrl(link.getAttribute('href'),baseUrl);
     if (!url) continue;
     const parsed = new URL(url);
-    if (parsed.origin !== base.origin || !(/view_video\.php/.test(parsed.pathname) && parsed.searchParams.has('viewkey') || /\/video(?:\.[\w-]+|\d[\w-]*)(?:\/|$)|\/videos?\/(?:[\w-]+\/)*\d[\w-]*(?:\/|$)/i.test(parsed.pathname))) continue;
+    const matchesWatch = (/view_video\.php/.test(parsed.pathname) && parsed.searchParams.has('viewkey')) ||
+      /\/video(?:\.[\w-]+|\d[\w-]*)(?:\/|$)|\/videos?\/(?:[\w-]+\/)*\d[\w-]*(?:\/|$)/i.test(parsed.pathname) ||
+      isRecognizedSiteWatchPage(url);
+    if (parsed.origin !== base.origin || !matchesWatch) continue;
     const card = cardOwner(link,baseUrl);
     if (!card.closest('.recommended, .recommendations, #recommendedVideos, .related-videos')) result.push({link,card,url,parsed});
   }

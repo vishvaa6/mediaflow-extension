@@ -50,6 +50,12 @@ let browser;
         const {parseProfileDocument}=await import('/assets/js/profile-scanner.js');
         result={ok:true,result:parseProfileDocument(new DOMParser().parseFromString(message.html,'text/html'),message.pageUrl)};
       }else if(['profile-scan-keepalive','download-task-error','download-task-complete','revoke-blob-url'].includes(message.type))result={ok:true};
+      else if(message.type==='check-visited-videos'){
+        const {videoKey}=await import('/assets/js/video-details.js');
+        const stored=(await local.get('mediaflowVisitedVideos')).mediaflowVisitedVideos?.keys || [];
+        const known=new Set(stored);
+        result={success:true,visitedKeys:(message.urls || []).map(u=>videoKey(u)).filter(k=>k && known.has(k))};
+      }
       else result=await window.sendToCoordinator(message);
       callback?.(result);return result;
     };
@@ -59,7 +65,12 @@ let browser;
   },{origin});
   background=await context.newPage();await background.goto(origin+'/background-test');
   await background.evaluate(async({origin})=>{
-    await testStorage.set({'download-settings':{maxConcurrentTasks:1},m3u8DownloadHistory:{records:[{id:'downloaded',pageUrl:origin+'/view_video.php?viewkey=4'}]}});
+    const {videoKey}=await import('/assets/js/video-details.js');
+    await testStorage.set({
+      'download-settings':{maxConcurrentTasks:1},
+      m3u8DownloadHistory:{records:[{id:'downloaded',pageUrl:origin+'/view_video.php?viewkey=4'}]},
+      mediaflowVisitedVideos:{keys:[videoKey(origin+'/view_video.php?viewkey=1')]}
+    });
     const {installQueueManager}=await import('/assets/js/queue-manager.js');
     const {queueStorage,historyStorage,settingsStorage}=await import('/assets/js/storage.js');
     class PendingHls{constructor(callbacks){this.callbacks=callbacks;}start(){}getBytesReceived(){return 0;}async destroy(){}async pauseSoft(){}}
@@ -70,7 +81,10 @@ let browser;
   page.on('pageerror',error=>errors.push(error.message));
   await page.goto(origin+'/model/creator/videos');
   await page.waitForSelector('.mediaflow-pick-tick');
-  await page.waitForFunction(()=>document.querySelectorAll('.mediaflow-download-status').length===6);
+  await page.waitForFunction(()=>document.querySelectorAll('.mediaflow-download-status').length===2);
+  assert.equal(await page.locator('[data-video-id="4"] .mediaflow-download-status').getAttribute('data-status'),'downloaded');
+  assert.equal(await page.locator('[data-video-id="1"] .mediaflow-download-status').getAttribute('data-status'),'visited');
+  assert.equal(await page.locator('[data-video-id="0"] .mediaflow-download-status').count(),0,'unvisited cards show no tick');
   await page.evaluate(()=>{window.originalBadgeIcon=document.querySelector('.mediaflow-download-status').firstElementChild;dispatchEvent(new Event('scroll'));});
   await page.waitForTimeout(350);
   assert.equal(await page.evaluate(()=>window.originalBadgeIcon===document.querySelector('.mediaflow-download-status').firstElementChild),true,'unchanged badges must not rebuild their SVG on every refresh');
@@ -88,9 +102,15 @@ let browser;
   await page.waitForTimeout(400);
   assert.equal(await page.evaluate(()=>tickChanges),0,'byte-only queue updates must not rebuild profile controls');
   await page.evaluate(async()=>{tickObserver.disconnect();await testStorage.set({downloadQueueState:queueBackup});});
-  assert.equal(await page.locator('li.videoBox').evaluateAll(cards=>cards.every(card=>card.querySelectorAll('.mediaflow-download-status').length===1 && card.querySelector('.thumbnail .mediaflow-download-status'))),true,'each video has one status on its thumbnail');
+  assert.equal(await page.locator('li.videoBox').evaluateAll(cards=>cards.every(card=>{
+    const id=card.getAttribute('data-video-id');
+    const count=card.querySelectorAll('.mediaflow-download-status').length;
+    if(id==='1' || id==='4')return count===1 && Boolean(card.querySelector('.thumbnail .mediaflow-download-status'));
+    return count===0 && !card.querySelector('.mediaflow-status-owner');
+  })),true,'visited/downloaded videos have one status on thumbnail and unvisited have none');
   await page.evaluate(async()=>{
     window.badgeHistoryBackup=(await testStorage.get('m3u8DownloadHistory')).m3u8DownloadHistory;
+    window.badgeVisitedBackup=(await testStorage.get('mediaflowVisitedVideos')).mediaflowVisitedVideos;
     const video='/view_video.php?viewkey=badge-duplicate',other='/view_video.php?viewkey=badge-other';
     document.querySelector('.videoUList').insertAdjacentHTML('beforeend',`
       <li class="videoBox" id="badge-split-1"><div data-video-id="thumb-one"><a href="${video}"><img src="/icon-34.png"></a></div><span data-video-id="title-one"><a href="${video}">First title</a></span></li>
@@ -98,18 +118,25 @@ let browser;
       <li class="videoBox" id="badge-nested"><div class="video-card" data-video-id="nested"><a href="${video}"><img src="/icon-34.png"></a></div><a href="${video}">Nested card title</a></li>
       <li class="videoBox" id="badge-other"><div data-video-id="other"><a href="${other}"><img src="/icon-34.png"></a></div><a href="${other}">Other video</a></li>`);
   });
-  const badgeCards=['badge-split-1','badge-split-2','badge-nested','badge-other'];
-  await page.waitForFunction(ids=>ids.every(id=>document.querySelectorAll('#'+id+' .mediaflow-download-status').length===1),badgeCards);
+  const badgeCards=['badge-split-1','badge-split-2','badge-nested'];
+  await page.waitForTimeout(250);
+  assert.equal(await page.evaluate(ids=>ids.every(id=>document.querySelectorAll('#'+id+' .mediaflow-download-status').length===0),[...badgeCards,'badge-other']),true,'unvisited split cards start with no badge');
+  await page.evaluate(async()=>{
+    const {videoKey}=await import('/assets/js/video-details.js');
+    await testStorage.set({mediaflowVisitedVideos:{keys:[...(badgeVisitedBackup?.keys || []),videoKey(location.origin+'/view_video.php?viewkey=badge-duplicate')]}});
+  });
+  await page.waitForFunction(ids=>ids.every(id=>document.querySelector('#'+id+' .mediaflow-download-status')?.dataset.status==='visited'),badgeCards);
   assert.equal(await page.evaluate(ids=>ids.every(id=>{const card=document.getElementById(id),image=card.querySelector('img'),owner=image.parentElement.matches('picture')?image.parentElement.parentElement:image.parentElement;return owner.contains(card.querySelector('.mediaflow-download-status'));}),badgeCards),true,'the single status belongs to the thumbnail');
+  assert.equal(await page.locator('#badge-other .mediaflow-download-status').count(),0,'other unvisited videos stay without a badge');
   await page.evaluate(async()=>testStorage.set({m3u8DownloadHistory:{records:[...badgeHistoryBackup.records,{id:'badge-test',pageUrl:location.origin+'/view_video.php?viewkey=badge-duplicate'}]}}));
-  await page.waitForFunction(()=>['badge-split-1','badge-split-2','badge-nested'].every(id=>document.querySelector('#'+id+' .mediaflow-download-status')?.dataset.downloaded==='true'));
-  assert.equal(await page.locator('#badge-other .mediaflow-download-status').getAttribute('data-downloaded'),'false','other videos keep their own status');
-  await page.evaluate(async ids=>{ids.forEach(id=>document.getElementById(id).remove());await testStorage.set({m3u8DownloadHistory:badgeHistoryBackup});},badgeCards);
+  await page.waitForFunction(()=>['badge-split-1','badge-split-2','badge-nested'].every(id=>document.querySelector('#'+id+' .mediaflow-download-status')?.dataset.status==='downloaded' && document.querySelector('#'+id+' .mediaflow-download-status')?.dataset.downloaded==='true'));
+  assert.equal(await page.locator('#badge-other .mediaflow-download-status').count(),0,'other videos keep their own unvisited status');
+  await page.evaluate(async ids=>{ids.forEach(id=>document.getElementById(id).remove());await testStorage.set({m3u8DownloadHistory:badgeHistoryBackup,mediaflowVisitedVideos:badgeVisitedBackup});},[...badgeCards,'badge-other']);
   await page.evaluate(()=>document.querySelector('li.videoBox').append(document.querySelector('.mediaflow-pick-tick').cloneNode(true)));
   await page.waitForFunction(()=>document.querySelectorAll('.mediaflow-pick-tick').length===6);
   await page.evaluate(()=>document.querySelector('.videoUList').insertAdjacentHTML('beforeend','<div id="unknown-card"><div><a href="/view_video.php?viewkey=99"><img alt="" src="/icon-34.png"><span>2:30</span></a></div><a href="/view_video.php?viewkey=99">A descriptive title</a></div>'));
   await page.waitForFunction(()=>document.querySelectorAll('#unknown-card .mediaflow-pick-tick').length===1);
-  await page.waitForSelector('#unknown-card .mediaflow-download-status');
+  assert.equal(await page.locator('#unknown-card .mediaflow-download-status').count(),0);
   assert.equal(await page.evaluate(async()=>{const {parseProfileDocument}=await import('/assets/js/profile-scanner.js');return parseProfileDocument(document,location.href).videos.find(video=>video.id==='99').title;}),'A descriptive title');
   await page.evaluate(()=>document.querySelector('#unknown-card').remove());
   const toolbar=page.locator('#mediaflow-profile-picker');
@@ -136,7 +163,12 @@ let browser;
   await page.locator('.pagination a').nth(0).click();await page.waitForSelector('.mediaflow-pick-tick');
   assert.equal(await page.locator('.mediaflow-pick-tick[aria-checked="true"]').count(),3);
   assert.match(await page.locator('[data-video-id="2"] .mediaflow-pick-tick').innerText(),/Start/);
-  assert.match(await page.locator('[data-video-id="4"] .mediaflow-download-status').innerText(),/Downloaded/);
+  assert.equal(await page.locator('[data-video-id="4"] .mediaflow-download-status').getAttribute('data-status'),'downloaded');
+  assert.equal(await page.locator('[data-video-id="4"] .mediaflow-download-status').getAttribute('data-downloaded'),'true');
+  assert.equal(await page.locator('[data-video-id="4"] .mediaflow-download-status svg path').count(),2);
+  assert.equal(await page.locator('[data-video-id="1"] .mediaflow-download-status').getAttribute('data-status'),'visited');
+  assert.equal(await page.locator('[data-video-id="1"] .mediaflow-download-status svg path').count(),1);
+  assert.equal(await page.locator('[data-video-id="0"] .mediaflow-download-status').count(),0);
   assert.equal(await page.locator('[data-video-id="4"] .mediaflow-pick-tick').getAttribute('aria-checked'),'false');
   const popup=await context.newPage();popup.on('pageerror',error=>errors.push(error.message));
   await popup.goto(origin+'/src/pages/popup/index.html');await popup.locator('[data-tab="profile"]').click();

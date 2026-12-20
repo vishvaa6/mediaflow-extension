@@ -6,18 +6,19 @@ const ALL_HTTP_URLS = {urls: ['http://*/*', 'https://*/*']};
 
 const AD_DOMAIN_RE = /(?:^|[.-])(?:exoclick|juicyads|trafficjunky|tsyndicate|doubleclick|googlesyndication|adservice|popads)(?:[.-]|$)/i;
 const VAST_PREROLL_RE = /(?:^|[^a-z])(?:vast|preroll|pre[-_]?roll)(?:\d*(?:[^a-z0-9]|$))/i;
-const HLS_MIME_RE = /^(?:application\/vnd\.apple\.mpegurl|application\/x-mpegurl|audio\/mpegurl|audio\/x-mpegurl)$/i;
+const HLS_MIME_RE = /^(?:application\/(?:vnd\.apple\.mpegurl|x-mpegurl|mpegurl)|audio\/(?:x-)?mpegurl|video\/(?:x-)?mpegurl|vnd\.apple\.mpegurl)$/i;
 const MP4_MIME_RE = /^video\/(?:mp4|x-mp4)$/i;
 const WEBM_MIME_RE = /^video\/webm$/i;
 const NON_MEDIA_MIME_RE = /^(?:text\/html|application\/xhtml\+xml|application\/json|application\/(?:x-)?javascript|text\/javascript|text\/css|text\/vtt|image\/|font\/|application\/dash\+xml)/i;
 const SEGMENT_EXT_RE = /\.(?:ts|m4s|cmfv|cmfa)$/i;
 const NON_MEDIA_EXT_RE = /\.(?:html?|json|mjs|cjs|js|css|vtt|srt|ass|png|jpe?g|gif|webp|avif|svg|ico|woff2?|ttf|eot|mpd|mp3|m4a|aac|ogg|wav|xml)$/i;
-const SEGMENT_PATH_RE = /\/(?:seg|chunk|frag)-/i;
+const SEGMENT_PATH_RE = /(?:^|\/)(?:seg(?:ment)?|chunk|frag(?:ment)?|init)[_-]\d+|(?:^|\/)init(?:[-_][^/]*)?\.(?:mp4|m4s)$/i;
 const PREVIEW_PATH_RE = /\/preview|_preview|-preview|\/thumbs\/|\/thumb_vids\/|sprite|teaser/i;
-const M3U8_EXT_RE = /\.m3u8\/?(?:[?#]|$)/i;
+const M3U8_EXT_RE = /\.m3u8\/?(?:[;#?]|$)/i;
+const M3U8_QUERY_RE = /[?&][^=]+=[^&]*\.m3u8(?:&|$)/i;
 const MP4_EXT_RE = /\.mp4\/?(?:[?#]|$)/i;
 const WEBM_EXT_RE = /\.webm\/?(?:[?#]|$)/i;
-const HLS_PATH_RE = /\/hls\/.*(?:playlist|manifest)/i;
+const HLS_PATH_RE = /(?:\/hls\/.*(?:playlist|manifest)|\/api\/hls\/[^/]+|\/manifest\/hls|\/playlist\/vid\/)/i;
 const STANDARD_HEIGHTS = new Set([2160, 1440, 1080, 720, 540, 480, 360, 240, 144]);
 
 function httpUrl(value) {
@@ -54,8 +55,32 @@ function getHeader(headers, targetName) {
   return '';
 }
 
+function countDistinctPathnameResolutions(pathname) {
+  const heights = new Set();
+  for (const match of pathname.matchAll(/(?:^|[/_.,:=;-])(\d{3,4})x(\d{3,4})(?=$|[/_.,:=;-])/gi)) {
+    const h = Math.min(Number(match[1]), Number(match[2]));
+    if (h >= 144 && h <= 4320) heights.add(h);
+  }
+  for (const match of pathname.matchAll(/(?:^|[/_.,:=;-])(\d{3,4})p(?=$|[/_.,:=;-])/gi)) {
+    const h = Number(match[1]);
+    if (h >= 144 && h <= 4320) heights.add(h);
+  }
+  for (const match of pathname.matchAll(/(?:^|[/_.,:=;-])(2160|1440|1080|720|540|480|360|240|144)(?=$|[/_.,:=;-])/g)) {
+    heights.add(Number(match[1]));
+  }
+  return heights.size;
+}
+
+function isMasterOrMultiVariantPath(pathname) {
+  return /_tpl_/i.test(pathname) ||
+    /\.urlset\//i.test(pathname) ||
+    /\/multi=/i.test(pathname) ||
+    countDistinctPathnameResolutions(pathname) >= 2;
+}
+
 function extractQualityFromUrl(parsed) {
   const pathname = parsed.pathname || '';
+  if (isMasterOrMultiVariantPath(pathname)) return 'Auto';
   const dim = pathname.match(/(?:^|[/_.-])(\d{3,4})x(\d{3,4})(?:[/_.-]|$)/i);
   if (dim) {
     const height = Math.min(Number(dim[1]), Number(dim[2]));
@@ -94,14 +119,14 @@ export function classifyNetworkStream({url, contentType = '', contentLength = nu
   const isHlsMime = HLS_MIME_RE.test(ct);
   if (ct && (NON_MEDIA_MIME_RE.test(ct) || (ct.startsWith('audio/') && !isHlsMime))) return null;
 
-  const hasM3u8Ext = M3U8_EXT_RE.test(normalizedUrl);
+  const hasM3u8Ext = M3U8_EXT_RE.test(normalizedUrl) || (M3U8_QUERY_RE.test(parsed.search || '') && type !== 'main_frame');
   const hasMp4Ext = MP4_EXT_RE.test(normalizedUrl);
   const hasWebmExt = WEBM_EXT_RE.test(normalizedUrl);
   const hasHlsPath = HLS_PATH_RE.test(pathname) && !hasMp4Ext && !hasWebmExt && type !== 'main_frame';
   const isHls = isHlsMime || hasM3u8Ext || hasHlsPath;
 
   const isExtensionlessHls = (isHlsMime || hasHlsPath) && !hasM3u8Ext && !hasMp4Ext && !hasWebmExt;
-  if (SEGMENT_PATH_RE.test(pathname) && !isExtensionlessHls) return null;
+  if (SEGMENT_PATH_RE.test(pathname) && !isExtensionlessHls && !hasM3u8Ext) return null;
 
   const quality = extractQualityFromUrl(parsed);
   if (isHls) return {videoUrl: normalizedUrl, format: 'm3u8', quality};
@@ -184,6 +209,7 @@ export function installNetworkStreamObserver({discovery, notify} = {}) {
     });
     if (!stream) return;
 
+    const parsedTotalBytes = stream.format !== 'm3u8' ? parseContentLength(contentLength) : null;
     const captured = details.requestId ? {...requestHeaders.get(details.requestId)} : {};
 
     const reportWithTab = tab => {
@@ -195,12 +221,17 @@ export function installNetworkStreamObserver({discovery, notify} = {}) {
       const pageUrl = tabPageUrl || httpUrl(details.pageUrl) || (details.frameId === 0 ? (docUrl || refUrl) : '');
       const frameUrl = docUrl || refUrl || initUrl || pageUrl || '';
       const headers = mediaHeaders(captured, frameUrl || pageUrl);
+      const streamWithMeta = {
+        ...stream,
+        ...(parsedTotalBytes > 0 ? {totalBytes: Math.round(parsedTotalBytes)} : {}),
+        ...(Object.keys(headers).length ? {headers} : {})
+      };
       const accepted = discovery?.reportNetworkStream?.({
         tabId: details.tabId,
         frameId: Number.isInteger(details.frameId) ? details.frameId : 0,
         pageUrl,
         frameUrl,
-        stream: Object.keys(headers).length ? {...stream, headers} : stream
+        stream: streamWithMeta
       });
       if (accepted !== false) {
         notify?.({type: 'media-detection-updated', tabId: details.tabId});

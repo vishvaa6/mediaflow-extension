@@ -287,7 +287,7 @@ function contrastRatio(fg, bg) {
 
     await page.locator('#tab-settings').click();
     await page.waitForSelector('#theme-select');
-    assert.equal(await page.locator('.settings-section').count(), 3, 'Settings must keep exactly 3 .settings-section groups');
+    assert.equal(await page.locator('.settings-section').count(), 4, 'Settings must keep 4 .settings-section groups');
     assert.equal(await page.locator('#theme-select').inputValue(), 'dark', 'Theme select reflects dark default');
     const displayIcon = await page.evaluate(() => {
       const heading = document.querySelector('#settings-display-title')?.closest('.settings-section-heading');

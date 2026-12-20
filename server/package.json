@@ -1,0 +1,12 @@
+{
+  "name": "mediaflow-history-server",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node history-server.mjs"
+  },
+  "dependencies": {
+    "mongodb": "^6.12.0"
+  }
+}

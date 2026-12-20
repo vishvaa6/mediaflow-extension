@@ -374,7 +374,8 @@ function createChromeMockInitScript() {
   window.fixtureStorage = {
     'download-settings': {outputFormat: 'mp4', theme: 'dark'},
     downloadQueueState: {tasks: []},
-    m3u8DownloadHistory: {records: []}
+    m3u8DownloadHistory: {records: []},
+    mediaflowVisitedVideos: {keys: []}
   };
   const changes = [];
   const local = {
@@ -413,6 +414,12 @@ function createChromeMockInitScript() {
         }
         if (message.type === 'media-detection-snapshot') {
           return {videoInfos: [], pageUrl: location.href};
+        }
+        if (message.type === 'check-visited-videos') {
+          const {videoKey} = await import('/assets/js/video-details.js');
+          const known = new Set(window.fixtureStorage.mediaflowVisitedVideos?.keys || []);
+          const visitedKeys = (message.urls || []).map(url => videoKey(url)).filter(key => key && known.has(key));
+          return {visitedKeys};
         }
         return {success: true};
       }
@@ -843,10 +850,19 @@ function createChromeMockInitScript() {
     const options = (await feedMenu.getByRole('button').allTextContents()).map(s => s.trim());
     assert.deepEqual(options, ['1080p MP4', '720p MP4']);
 
-    // Verify Downloaded badge starts "Not downloaded" and switches to emerald "Downloaded" when history updates.
+    // Verify 3-state tick badge: unvisited (absent) -> visited (single tick) -> downloaded (green double tick).
     const feedBadge = igPage.locator('#ig-feed-card .mediaflow-download-status');
+    assert.equal(await feedBadge.count(), 0, 'unvisited feed card must not render a badge');
+    await igPage.evaluate(async ({pageUrl}) => {
+      const {videoKey} = await import('/assets/js/video-details.js');
+      await chrome.storage.local.set({
+        mediaflowVisitedVideos: {keys: [videoKey(pageUrl)]}
+      });
+    }, {pageUrl: `https://www.instagram.com/p/${IG_FEED_CODE}/`});
     await feedBadge.waitFor();
+    assert.equal(await feedBadge.getAttribute('data-status'), 'visited');
     assert.equal(await feedBadge.getAttribute('data-downloaded'), 'false');
+    assert.equal(await feedBadge.locator('svg path').count(), 1);
     await igPage.evaluate(async ({pageUrl, streamUrl}) => {
       await chrome.storage.local.set({
         m3u8DownloadHistory: {
@@ -854,8 +870,9 @@ function createChromeMockInitScript() {
         }
       });
     }, {pageUrl: `https://www.instagram.com/p/${IG_FEED_CODE}/`, streamUrl: IG_FEED_1080});
-    await igPage.waitForFunction(() => document.querySelector('#ig-feed-card .mediaflow-download-status')?.getAttribute('data-downloaded') === 'true');
-    assert.match(await feedBadge.innerText(), /Downloaded/);
+    await igPage.waitForFunction(() => document.querySelector('#ig-feed-card .mediaflow-download-status')?.getAttribute('data-status') === 'downloaded');
+    assert.equal(await feedBadge.getAttribute('data-downloaded'), 'true');
+    assert.equal(await feedBadge.locator('svg path').count(), 2);
 
     // Capture Screenshot 1: Instagram feed video (expanded Matte Carbon pill + open quality menu + emerald Downloaded badge) + Story card (top: 54px pillOffset).
     fs.mkdirSync(screenshotDir, {recursive: true});
@@ -967,7 +984,7 @@ function createChromeMockInitScript() {
     const redditPill = redditPage.locator('#reddit-light-host > .mediaflow-download-pill');
     const redditBadge = redditPage.locator('#reddit-light-host > .mediaflow-download-status');
     await redditPill.waitFor();
-    await redditBadge.waitFor();
+    assert.equal(await redditBadge.count(), 0, 'unvisited Reddit card shows no badge');
     assert.equal(await redditPill.getAttribute('data-player-fallback'), null);
     assert.equal(await redditPage.evaluate(() => document.getElementById('reddit-player').shadowRoot.querySelector('.mediaflow-download-pill')), null, 'pill must be hosted in light DOM outside shadowRoot');
     await redditPill.locator('.mediaflow-download').click();

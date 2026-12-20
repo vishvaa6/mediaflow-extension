@@ -1,4 +1,25 @@
+import {isAnyImageFormat, normalizeImageTarget, resolveImageMime} from './image-converter.js';
+
 const CLEAR_RETRY = {retryAt: undefined, retryAttempt: undefined, retryMax: undefined, retryError: undefined};
+
+const MEDIA_MIME_MAP = Object.freeze({
+  ts: 'video/MP2T',
+  m3u8: 'video/MP2T',
+  webm: 'video/webm',
+  mp4: 'video/mp4',
+  m4a: 'audio/mp4',
+  mp3: 'audio/mpeg',
+  aac: 'audio/aac',
+  ogg: 'audio/ogg',
+  opus: 'audio/opus',
+  wav: 'audio/wav',
+  flac: 'audio/flac'
+});
+
+function resolveMediaMime(fmt) {
+  if (isAnyImageFormat(fmt)) return resolveImageMime(fmt);
+  return MEDIA_MIME_MAP[fmt] || 'video/mp4';
+}
 
 export function createFileSaver({
   ensureOffscreen,
@@ -19,27 +40,60 @@ export function createFileSaver({
   failed,
   recordCompletion,
   removeTaskCache,
-  schedule
+  schedule,
+  onCompleted,
+  scheduleIdleClose
 }) {
-  async function saveFile({opfsFileName, fileName, format, downloadSubdir, onProgress, bytesReceived, entry}) {
+  async function saveFile({opfsFileName, fileName, format, downloadSubdir, onProgress, bytesReceived, entry, meta}) {
     if (entry?.deleted) throw Error('Batch cancelled');
     await ensureOffscreen();
     const rawFmt = String(format || '').toLowerCase().trim();
     const fmt = rawFmt === 'jpeg' ? 'jpg' : rawFmt;
-    const mimeType =
-      fmt === 'jpg' ? 'image/jpeg'
-        : fmt === 'webp' ? 'image/webp'
-          : fmt === 'png' ? 'image/png'
-            : fmt === 'webm' ? 'video/webm'
-              : fmt === 'm3u8' ? 'video/MP2T'
-                : 'video/mp4';
-    const result = await chrome.runtime.sendMessage({type: 'OPFS_TO_BLOB_URL', filename: opfsFileName, mimeType});
-    if (!result?.ok || !result.blobUrl) throw Error(result?.error || 'Could not open the cached video');
-    const blobUrl = result.blobUrl;
+    const isImage = isAnyImageFormat(fmt);
+    let saveExt = fmt === 'm3u8' ? 'ts' : (fmt || 'mp4');
+    let blobUrl = null;
+
+    if (isImage) {
+      let targetFormat = entry?.task?.imageOutputFormat;
+      let quality = entry?.task?.imageQuality;
+      if (!targetFormat || quality === undefined) {
+        try {
+          const settings = await settingsStorage?.get?.();
+          if (!targetFormat) targetFormat = settings?.imageOutputFormat;
+          if (quality === undefined) quality = settings?.imageQuality;
+        } catch {}
+      }
+      const normalizedTarget = normalizeImageTarget(targetFormat);
+      if (normalizedTarget !== 'original') {
+        try {
+          const converted = await chrome.runtime.sendMessage({
+            type: 'convert-image-blob',
+            filename: opfsFileName,
+            targetFormat: normalizedTarget,
+            quality: quality ?? 0.92,
+            sourceExt: fmt
+          });
+          if (converted?.ok && converted.blobUrl) {
+            blobUrl = converted.blobUrl;
+            saveExt = converted.ext || normalizedTarget;
+          }
+        } catch {}
+      }
+    }
+
+    if (!blobUrl) {
+      const mimeType = resolveMediaMime(fmt);
+      const result = await chrome.runtime.sendMessage({type: 'OPFS_TO_BLOB_URL', filename: opfsFileName, mimeType});
+      if (!result?.ok || !result.blobUrl) throw Error(result?.error || 'Could not open the cached video');
+      blobUrl = result.blobUrl;
+    }
+
     let downloadId, done = false, changed = null;
     try {
       if (entry) entry.phase = 'saving';
-      const name = withSubdir(formatFilename(fileName || 'video', fmt === 'm3u8' ? 'ts' : fmt || 'mp4'), downloadSubdir);
+      const baseName = fileName || 'video';
+      const formattedName = meta ? formatFilename(baseName, saveExt, meta) : formatFilename(baseName, saveExt);
+      const name = withSubdir(formattedName, downloadSubdir);
       if (entry?.deleted) throw Error('Batch cancelled');
       await new Promise((resolve, reject) => {
         const finish = error => {
@@ -60,7 +114,7 @@ export function createFileSaver({
             return;
           }
           downloadId = id;
-          bindBlob?.(id, blobUrl);
+          bindBlob?.(id, blobUrl, name);
           if (entry?.deleted) {
             await chrome.downloads.cancel(id).catch(() => {});
             finish(Error('Batch cancelled'));
@@ -80,9 +134,10 @@ export function createFileSaver({
     } finally {
       if (changed) chrome.downloads.onChanged.removeListener(changed);
       try {
-        clearBlob?.(blobUrl);
+        clearBlob?.(blobUrl, downloadId);
       } finally {
         await notify({type: 'revoke-blob-url', blobUrl});
+        scheduleIdleClose?.();
       }
     }
   }
@@ -114,10 +169,11 @@ export function createFileSaver({
     Object.assign(entry.task, {status: 'downloading', ...CLEAR_RETRY});
     await patch(task.id, {status: 'downloading', isFileDownloading: true, chromeDownloadId: undefined, error: undefined, needsSourceRefresh: undefined, downloadSpeed: 0, speedFormatted: '', ...CLEAR_RETRY});
     const settings = await settingsStorage.get();
+    const exportFormat = task.outputExtension || (task.outputFormat === 'ts' ? 'ts' : task.outputFormat === 'webm' ? 'webm' : task.format);
     saveFile({
       opfsFileName: task.outputCacheFileName || task.opfsCacheFileName,
       fileName: task.fileName,
-      format: task.outputExtension === 'mp4' ? 'mp4' : task.format,
+      format: exportFormat,
       downloadSubdir: settings.downloadSubdir || '',
       entry,
       bytesReceived: entry.instance.getBytesReceived(),
@@ -137,7 +193,8 @@ export function createFileSaver({
         if (useOffscreen) await notify({type: 'mf-offscreen-command', command: 'drop', taskId: task.id});
         await queueStorage.removeTask(task.id);
         await removeTaskCache(task);
-        schedule();
+        await schedule();
+        await onCompleted?.();
       } else if (delta.state?.current === 'interrupted') {
         const recovered = entry || {
           kind: task.format === 'm3u8' ? 'm3u8' : 'mp4',

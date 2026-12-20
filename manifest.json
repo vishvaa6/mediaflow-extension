@@ -6,6 +6,7 @@
   "description": "__MSG_extensionDescription__",
   "permissions": [
     "storage",
+    "unlimitedStorage",
     "downloads",
     "offscreen",
     "declarativeNetRequest",
@@ -13,8 +14,13 @@
     "scripting",
     "tabs",
     "alarms",
-    "webRequest"
+    "webRequest",
+    "history",
+    "sidePanel"
   ],
+  "side_panel": {
+    "default_path": "src/pages/popup/index.html?surface=sidepanel"
+  },
   "host_permissions": [
     "<all_urls>"
   ],
@@ -110,6 +116,7 @@
         "src/pages/popup/overlay.html",
         "assets/js/*.js",
         "assets/css/*.css",
+        "assets/icons/*.svg",
         "assets/fonts/*",
         "js/*.js",
         "icon-128.png",

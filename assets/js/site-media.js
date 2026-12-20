@@ -3,8 +3,10 @@ import {
   mediaFormat,
   mediaHeight,
   extractMedia,
-  extractSpankbangStreams
+  extractSpankbangStreams,
+  jsonAssignment
 } from './media-extraction.js';
+import {extractXhamsterInitials} from './xhamster-media.js';
 import {tagAttribute} from './kvs-media.js';
 import {isXPage, fetchXMedia} from './x-media.js';
 import {isMissavPage, extractMissavDefinitions} from './missav-media.js';
@@ -273,6 +275,10 @@ export async function siteDefinitions(html,pageUrl,fetchText) {
     return typeof url==='string' && /^https?:/.test(url) ? [{videoUrl:url,format:mediaFormat(url),quality:0}] : [];
   }
   const normalizedHost = normalizeSiteHost(page.hostname);
+  if (normalizedHost === 'xhamster.com') {
+    const initials = jsonAssignment(html, /(?:window\.)?initials\s*=\s*/);
+    return extractXhamsterInitials(initials);
+  }
   if (normalizedHost === 'eporner.com') return resolveEporner(html, page, pageUrl, fetchText);
   if (normalizedHost === 'spankbang.com') return resolveSpankbang(html, pageUrl, fetchText);
   if (normalizedHost === 'beeg.com') return resolveBeeg(page, pageUrl, fetchText);

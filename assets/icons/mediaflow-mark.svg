@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-label="MediaFlow">
+  <defs>
+    <linearGradient id="mf-obsidian-bg" x1="16" y1="8" x2="112" y2="120" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1c1c24" />
+      <stop offset="100%" stop-color="#141419" />
+    </linearGradient>
+    <linearGradient id="mf-silver-top" x1="40" y1="31" x2="96" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#f0f0f4" />
+      <stop offset="100%" stop-color="#e4e4e7" />
+    </linearGradient>
+    <linearGradient id="mf-amethyst-bottom" x1="40" y1="97" x2="96" y2="64" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#6858e6" />
+      <stop offset="100%" stop-color="#7c6df2" />
+    </linearGradient>
+  </defs>
+  <!-- Smoked-obsidian rounded squircle with crisp specular rim -->
+  <rect x="4" y="4" width="120" height="120" rx="28" ry="28" fill="url(#mf-obsidian-bg)" />
+  <rect x="5.25" y="5.25" width="117.5" height="117.5" rx="26.75" ry="26.75" fill="none" stroke="#2e2e3a" stroke-width="2.5" />
+  <!-- Faceted silver & Obsidian amethyst geometric play-arrow -->
+  <polygon points="40,31 96,64 56,64" fill="url(#mf-silver-top)" />
+  <polygon points="40,31 56,64 40,97" fill="#b4b4c2" />
+  <polygon points="56,64 96,64 40,97" fill="url(#mf-amethyst-bottom)" />
+</svg>

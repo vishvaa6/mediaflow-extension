@@ -11,7 +11,7 @@ output = root / "dist"
 output.mkdir(exist_ok=True)
 archive = output / f"mediaflow-extension-v{version}.zip"
 files = [root / name for name in ("manifest.json", "README.md", "RELEASE_NOTES.md")]
-files.extend(root.glob("icon-*.png"))
+files.extend([root / "icon-34.png", root / "icon-128.png"])
 for directory in ("_locales", "assets", "js", "src"):
     files.extend(path for path in (root / directory).rglob("*") if path.is_file())
 with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=9) as bundle:

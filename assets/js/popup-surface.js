@@ -7,7 +7,7 @@ export function clampPopupSize(value={},screen={availWidth:800,availHeight:600})
 
 export function createPopupSurface(){
   const requested=new URLSearchParams(location.search).get('surface');
-  const surface=requested==='popup'?'popup':requested==='overlay'?'overlay':'tab';
+  const surface=requested==='popup'?'popup':requested==='overlay'?'overlay':requested==='sidepanel'?'sidepanel':'tab';
   document.documentElement.dataset.surface=surface;
   let size=clampPopupSize({},window.screen);
   const apply=next=>{

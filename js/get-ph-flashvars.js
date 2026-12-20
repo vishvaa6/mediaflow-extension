@@ -149,9 +149,13 @@
         if (fetchedItem && fetchedItem.mediaDefinitions) {
           setShortiesCache(vkey, fetchedItem.mediaDefinitions);
           postMediaDefinitions(fetchedItem.mediaDefinitions, fetchedItem);
+        } else {
+          window.postMessage({ type: 'get-ph-flashvars', data: [] });
         }
       })
-      .catch(function () {});
+      .catch(function () {
+        window.postMessage({ type: 'get-ph-flashvars', data: [] });
+      });
 
     return;
   }
@@ -182,11 +186,12 @@
     return '';
   }
 
-  var flashvars = getFlashvarsNameFromScripts() || getFlashvarsNameFromWindow();
-  if (!flashvars) return;
-
-  console.log('🚀 ~ handleMessage ~ flashvars:', flashvars);
-  if (window[flashvars] && window[flashvars].mediaDefinitions) {
-    postMediaDefinitions(window[flashvars].mediaDefinitions, window[flashvars]);
-  }
+  try {
+    var flashvars = getFlashvarsNameFromScripts() || getFlashvarsNameFromWindow();
+    if (flashvars && window[flashvars] && window[flashvars].mediaDefinitions) {
+      postMediaDefinitions(window[flashvars].mediaDefinitions, window[flashvars]);
+      return;
+    }
+  } catch (e) {}
+  window.postMessage({ type: 'get-ph-flashvars', data: [] });
 })();

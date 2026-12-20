@@ -2,6 +2,7 @@
 graphify-out/
 test-results/
 dist/
+server/data/
 
 # Local dependencies, editor state and credentials
 node_modules/

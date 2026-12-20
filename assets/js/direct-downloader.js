@@ -73,6 +73,7 @@ export class DirectDownloader {
   }
   async run({url, fileName, headers = {}, opfsFileName, totalBytes = 0, onProgress, onComplete, onError, onFailure, downloadSubdir, format = 'mp4'}) {
     this.abortController = new AbortController();
+    this.knownTotal = Number(totalBytes) || 0;
     try {
       this.root = await this.storage.getDirectory();
       this.opfsFileName = opfsFileName;
@@ -131,7 +132,13 @@ export class DirectDownloader {
             } catch (refreshError) {
               refreshFailed = true;
               refreshError=retain474OnMissingSource(error,refreshError);
-              throw Object.assign(Error(`${error.message}. Link refresh failed: ${refreshError.message}. Cached data was kept; retry to continue.`),{code:refreshError.code,status:refreshError.status,retryAfter:refreshError.retryAfter,needsSourceRefresh:true});
+              const detail = String(refreshError.message || '').trim();
+              const hasCachedNote = /cached (?:data|progress|segments) (?:was|were) kept/i.test(detail);
+              const punctuatedDetail = /[.!?]$/.test(detail) ? detail : `${detail}.`;
+              const message = hasCachedNote
+                ? `${error.message}. Link refresh failed: ${punctuatedDetail}`
+                : `${error.message}. Link refresh failed: ${detail.replace(/\.+$/, '')}. Cached data was kept; retry to continue.`;
+              throw Object.assign(Error(message),{code:refreshError.code,status:refreshError.status,retryAfter:refreshError.retryAfter,needsSourceRefresh:true});
             }
           }
           if (this.pauseRequested || this.destroyed) { await reader?.cancel(); reader = null; return; }
@@ -171,7 +178,7 @@ export class DirectDownloader {
           this.knownTotal = total || expectedTotal;
           writer = await handle.createWritable({keepExistingData:offset > 0});
           if (offset) await writer.seek(offset);
-          onProgress?.({bytesReceived:offset, totalBytes:total, progress:total ? Math.min(90, offset / total * 90) : 0, isFileDownloading:false, phase:'downloading', retrying:false});
+          onProgress?.({bytesReceived:offset, totalBytes:this.knownTotal, totalBytesEstimated:false, progress:this.knownTotal ? Math.min(90, offset / this.knownTotal * 90) : 0, isFileDownloading:false, phase:'downloading', retrying:false});
           while (!this.pauseRequested && !this.destroyed) {
             const {done, value} = remainder ? {done:false,value:remainder} : await read();
             remainder = undefined;
@@ -180,7 +187,7 @@ export class DirectDownloader {
             // Commit a chunk already read even when Pause arrives during the read.
             await writer.write(value);
             this.bytesReceived += value.byteLength;
-            onProgress?.({bytesReceived:this.bytesReceived, totalBytes:total, progress:total ? Math.min(90, this.bytesReceived / total * 90) : 0, isFileDownloading:false, phase:'downloading', retrying:false});
+            onProgress?.({bytesReceived:this.bytesReceived, totalBytes:this.knownTotal, totalBytesEstimated:false, progress:this.knownTotal ? Math.min(90, this.bytesReceived / this.knownTotal * 90) : 0, isFileDownloading:false, phase:'downloading', retrying:false});
           }
           await writer.close();
           writer = null;
@@ -207,6 +214,7 @@ export class DirectDownloader {
           onProgress?.({
             bytesReceived: this.bytesReceived,
             totalBytes: knownTotal,
+            totalBytesEstimated: false,
             progress: knownTotal ? Math.min(90, this.bytesReceived / knownTotal * 90) : 0,
             isFileDownloading: false,
             phase: 'retrying',
@@ -232,7 +240,7 @@ export class DirectDownloader {
   }
   async finish({fileName, format, downloadSubdir, onProgress, onComplete}) {
     if (this.pauseRequested || this.destroyed) return;
-    onProgress?.({bytesReceived:this.bytesReceived, progress:92, isFileDownloading:true, phase:'saving', retrying:false});
+    onProgress?.({bytesReceived:this.bytesReceived, totalBytes:this.knownTotal || this.bytesReceived, totalBytesEstimated:false, progress:92, isFileDownloading:true, phase:'saving', retrying:false});
     await this.saveFile({opfsFileName:this.opfsFileName, fileName, format, downloadSubdir, onProgress, bytesReceived:this.bytesReceived});
     if (!this.destroyed) onComplete?.({fileName});
   }

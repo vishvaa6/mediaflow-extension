@@ -3,7 +3,9 @@ import {visibleArea} from './viewport.js';
 
 const playerSelector='video,[data-testid="videoPlayer"],[data-testid="videoComponent"]';
 const ownerSelector='[data-testid="quoteTweet"],article,[data-testid="tweet"]';
+const thumbSelector='img[src*="pbs.twimg.com/ext_tw_video_thumb"],img[src*="pbs.twimg.com/amplify_video_thumb"],img[src*="pbs.twimg.com/tweet_video_thumb"]';
 const playerFor=node=>node.closest('[data-testid="videoPlayer"]') || node.querySelector('[data-testid="videoPlayer"]') || node.closest('[data-testid="videoComponent"]') || node;
+const safeXPost=(href,base)=>{try{return href?xPost(new URL(href,base).href):null;}catch{return null;}};
 
 // Resolve each visible player to its own post, rather than the timeline URL.
 export function visibleXPlayers(doc=document,pageUrl=location.href,view=window){
@@ -16,17 +18,19 @@ export function visibleXPlayers(doc=document,pageUrl=location.href,view=window){
     if(!area)continue;
     const owner=player.closest(ownerSelector);
     const links=owner ? [...owner.querySelectorAll('a[href]')].filter(link=>link.closest(ownerSelector)===owner) : [];
-    const postLinks=links.map(link=>({link,post:xPost(new URL(link.getAttribute('href'),pageUrl).href)})).filter(item=>item.post);
+    const postLinks=links.map(link=>({link,post:safeXPost(link.getAttribute('href'),pageUrl)})).filter(item=>item.post);
     const timestamp=postLinks.find(item=>item.link.querySelector('time')) || postLinks[0];
     const post=timestamp?.post || (!owner?current:null);
     if(!post)continue;
     const siblings=owner ? [...new Set([...owner.querySelectorAll(playerSelector)].map(playerFor))].filter(item=>item.closest(ownerSelector)===owner) : [player];
-    const linked=xPost(player.closest('a[href]')?.href);
+    const anchor=player.closest('a[href]');
+    const linked=safeXPost(anchor?.getAttribute?.('href') || anchor?.href,pageUrl);
     const index=linked?.id===post.id ? linked.index : siblings.length===1 && current?.id===post.id ? current.index : siblings.indexOf(player)+1;
     if(index<1 || index>4)continue;
     const video=player.matches('video')?player:player.querySelector('video');
     const direct=[video?.currentSrc,video?.getAttribute('src'),video?.querySelector('source')?.getAttribute('src')].map(xMediaUrl).find(Boolean) || '';
-    const poster=video?.getAttribute('poster') || player.querySelector('img')?.getAttribute('src') || '';
+    const thumbImg=player.querySelector(thumbSelector) || player.querySelector('img');
+    const poster=video?.getAttribute('poster') || thumbImg?.getAttribute('src') || '';
     const title=String(owner?.querySelector('[data-testid="tweetText"]')?.textContent || video?.getAttribute('aria-label') || '').trim().slice(0,160);
     visible.push({element:player,pageUrl:`https://x.com/i/status/${post.id}/video/${index}`,postId:post.id,index,
       poster,direct,title,playing:!!video && !video.paused && !video.ended,area});
