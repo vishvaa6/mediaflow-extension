@@ -375,6 +375,26 @@ async function init() {
       patchFramesProgressUi();
       return false;
     }
+    if (message.type === 'extract-video-frames-complete') {
+      const count = Number(message.count) || 0;
+      const destSuffix = message.savedPath ? ` → Downloads/${message.savedPath}` : '';
+      state.framesBusy = false;
+      state.framesProgress = {percent: 100, done: count, total: count, phase: 'done', taskId: ''};
+      state.framesStatus = message.mode === 'zip'
+        ? `Saved ${count} frame${count === 1 ? '' : 's'} as ZIP${destSuffix}`
+        : `Saved ${Number(message.savedCount) || count} frame${count === 1 ? '' : 's'}${destSuffix}`;
+      patchFramesProgressUi();
+      if (state.activeTab === 'frames') render();
+      return false;
+    }
+    if (message.type === 'extract-video-frames-error') {
+      state.framesBusy = false;
+      state.framesProgress = {percent: 0, done: 0, total: 0, phase: 'error', taskId: ''};
+      state.framesStatus = message.error || 'Frame extraction failed';
+      patchFramesProgressUi();
+      if (state.activeTab === 'frames') render();
+      return false;
+    }
     if (message.type === 'media-detection-updated' && message.tabId === state.activeBrowserTabId) {
       refreshMediaDetection();
       refreshFramesVideoMeta();

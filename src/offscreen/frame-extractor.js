@@ -154,26 +154,55 @@ function waitForEvent(target, eventName, timeoutMs = 20000) {
 }
 
 async function waitForDecodedFrame(video, timeoutMs = 15000) {
-  if (video.readyState >= 2) return;
-  await waitForEvent(video, 'loadeddata', timeoutMs);
+  if (video.readyState >= 2 && (video.videoWidth || 0) > 0 && (video.videoHeight || 0) > 0) return;
+  if (video.readyState < 2) {
+    await waitForEvent(video, 'loadeddata', timeoutMs);
+  }
+  if ((video.videoWidth || 0) > 0 && (video.videoHeight || 0) > 0) return;
+  if (typeof video.requestVideoFrameCallback === 'function') {
+    await new Promise(resolve => {
+      let done = false;
+      const timer = setTimeout(() => { if (!done) { done = true; resolve(); } }, 500);
+      try {
+        video.requestVideoFrameCallback(() => {
+          if (!done) { done = true; clearTimeout(timer); resolve(); }
+        });
+      } catch {
+        clearTimeout(timer);
+        resolve();
+      }
+    });
+  }
+}
+
+async function seekOnce(video, clamped, timeoutMs = 15000) {
+  if (Math.abs((Number(video.currentTime) || 0) - clamped) < 0.002) {
+    await waitForDecodedFrame(video, timeoutMs);
+    return;
+  }
+  const waitSeek = waitForEvent(video, 'seeked', timeoutMs);
+  video.currentTime = clamped;
+  await waitSeek;
+  await waitForDecodedFrame(video, timeoutMs);
 }
 
 async function seekVideo(video, targetTime) {
   const duration = Number(video.duration);
   const hasFiniteDuration = Number.isFinite(duration) && duration > 0;
-  const maxSafe = hasFiniteDuration ? (duration > 0.05 ? Math.max(0, duration - 0.02) : duration) : Math.max(0, Number(targetTime) || 0);
+  // Keep a small safety margin before container EOF because audio tracks often outlast the final video sample.
+  const maxSafe = hasFiniteDuration
+    ? (duration > 0.25 ? Math.max(0, duration - 0.1) : (duration > 0.05 ? Math.max(0, duration - 0.02) : duration))
+    : Math.max(0, Number(targetTime) || 0);
   const clamped = Math.max(0, Math.min(maxSafe, Number(targetTime) || 0));
-  if (Math.abs((Number(video.currentTime) || 0) - clamped) < 0.002) {
-    if (video.readyState < 2) {
-      await waitForDecodedFrame(video, 15000);
+  try {
+    await seekOnce(video, clamped, 15000);
+  } catch (err) {
+    // If a timestamp right near EOF timed out waiting for a decoded video frame, step back slightly and retry once.
+    if (hasFiniteDuration && clamped > 0.2 && duration - clamped < 0.5) {
+      await seekOnce(video, Math.max(0, clamped - 0.25), 10000);
+      return;
     }
-    return;
-  }
-  const waitSeek = waitForEvent(video, 'seeked', 15000);
-  video.currentTime = clamped;
-  await waitSeek;
-  if (video.readyState < 2) {
-    await waitForDecodedFrame(video, 15000);
+    throw err;
   }
 }
 
@@ -212,6 +241,7 @@ export async function extractVideoFrames({
   video.style.left = '-9999px';
   video.src = src;
   document.body?.appendChild?.(video);
+  try { video.load?.(); } catch {}
 
   let opfsRoot = null;
   let opfsHandle = null;

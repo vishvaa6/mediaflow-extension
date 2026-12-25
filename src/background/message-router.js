@@ -95,6 +95,8 @@ export function buildQueueRoutes({
   patch,
   schedule,
   getSchedulingPromise,
+  registerBlob,
+  bindBlob,
   fetchResource,
   fetchText,
   notify
@@ -417,17 +419,23 @@ export function buildQueueRoutes({
           const safeTitle = String(title || 'video').replace(/[\\/:*?"<>|\x00-\x1f\x7f]+/g, '_').replace(/[. ]+$/g, '').trim() || 'video';
           const withSubdirPath = rel => (cleanSubdir ? `${cleanSubdir}/${rel}` : rel);
           const downloadBlobUrl = (blobUrl, filename) => new Promise((resolve, reject) => {
+            registerBlob?.(blobUrl, filename);
             chrome.downloads.download({url: blobUrl, filename, saveAs: false, conflictAction: 'uniquify'}, id => {
               const err = chrome.runtime?.lastError;
               if (err || typeof id !== 'number') reject(Error(err?.message || 'Unable to save extracted frames'));
-              else resolve(id);
+              else {
+                bindBlob?.(id, blobUrl, filename);
+                resolve(id);
+              }
             });
           });
           if (result.zipBlobUrl) {
             const savedPath = withSubdirPath(`${safeTitle}-frames.zip`);
             await downloadBlobUrl(result.zipBlobUrl, savedPath);
             await queueStorage.removeTask(taskId).catch(() => {});
-            return {count: Number(result.count) || 0, savedCount: 1, savedPath, mode: 'zip', taskId};
+            const donePayload = {count: Number(result.count) || 0, savedCount: 1, savedPath, mode: 'zip', taskId};
+            notify?.({type: 'extract-video-frames-complete', ...donePayload});
+            return donePayload;
           }
           const files = Array.isArray(result.files) ? result.files : [];
           const framesFolder = withSubdirPath(`${safeTitle}-frames`);
@@ -440,9 +448,13 @@ export function buildQueueRoutes({
             savedCount++;
           }
           await queueStorage.removeTask(taskId).catch(() => {});
-          return {count: Number(result.count) || savedCount, savedCount, savedPath: framesFolder, mode: 'files', taskId};
+          const donePayload = {count: Number(result.count) || savedCount, savedCount, savedPath: framesFolder, mode: 'files', taskId};
+          notify?.({type: 'extract-video-frames-complete', ...donePayload});
+          return donePayload;
         } catch (error) {
-          await queueStorage.updateTask(taskId, {status: 'error', phase: 'error', error: error?.message || 'Frame extraction failed'}).catch(() => {});
+          const errMsg = error?.message || 'Frame extraction failed';
+          await queueStorage.updateTask(taskId, {status: 'error', phase: 'error', error: errMsg}).catch(() => {});
+          notify?.({type: 'extract-video-frames-error', taskId, error: errMsg});
           throw error;
         } finally {
           offscreen.scheduleIdleClose?.();

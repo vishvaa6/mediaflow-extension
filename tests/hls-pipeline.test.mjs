@@ -3,6 +3,8 @@ import assert from 'node:assert/strict';
 import {HlsDownloader} from '../src/offscreen/hls-downloader.js';
 import {openOpfsSink, writeOpfsAtomic} from '../src/offscreen/opfs-worker.js';
 import {createHeaderRules} from '../src/background/header-rules.js';
+import {planFrameTimestamps} from '../src/offscreen/frame-extractor.js';
+import {createStreamingZipWriter} from '../src/offscreen/zip-writer.js';
 
 function createMockOpfs() {
   const files = new Map();
@@ -170,4 +172,61 @@ test('Task-scoped DNR header rules release all rules for a task atomically', asy
   assert.equal(await rules.releaseTaskHeaders('t1'), 2);
   assert.deepEqual(new Set(removed), new Set([id1, id2]));
   assert.equal(rules.activeIds.has(id3), true);
+});
+
+test('HlsDownloader videoOnly mode skips separate audio playlists during frame extraction', async () => {
+  const opfs = createMockOpfs();
+  const requested = [];
+  const master = [
+    '#EXTM3U',
+    '#EXT-X-MEDIA:TYPE=AUDIO,GROUP-ID="aud",NAME="en",URI="audio.m3u8"',
+    '#EXT-X-STREAM-INF:BANDWIDTH=1000000,RESOLUTION=1280x720,AUDIO="aud"',
+    'video.m3u8'
+  ].join('\n');
+  const media = '#EXTM3U\n#EXTINF:2.0,\nseg0.ts\n#EXT-X-ENDLIST\n';
+  const tsSeg = new Uint8Array(188).fill(0);
+  tsSeg[0] = 0x47;
+
+  const mockFetch = async url => {
+    requested.push(url);
+    const body = url.endsWith('master.m3u8')
+      ? new TextEncoder().encode(master)
+      : url.endsWith('video.m3u8')
+        ? new TextEncoder().encode(media)
+        : tsSeg;
+    return {
+      ok: true, status: 200, url,
+      headers: new Headers({'Content-Type': url.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t'}),
+      body: new ReadableStream({start(c) { c.enqueue(body.slice()); c.close(); }})
+    };
+  };
+
+  let saved = null;
+  const hls = new HlsDownloader({
+    fetcher: mockFetch,
+    storage: opfs.storage,
+    saveFile: async output => { saved = output; }
+  });
+  await hls.start('https://cdn.test/master.m3u8', {
+    fileName: 'frames.mp4',
+    outputFormat: 'source',
+    videoOnly: true,
+    opfsFileName: 'frames-test.ts'
+  });
+
+  assert.equal(requested.some(u => u.includes('audio.m3u8')), false, 'videoOnly must skip separate audio playlist');
+  assert.ok(saved?.opfsFileName);
+});
+
+test('planFrameTimestamps and createStreamingZipWriter produce valid frame schedule and ZIP archive', async () => {
+  assert.deepEqual(planFrameTimestamps({duration: 10, mode: 'interval', intervalSec: 5}), [0, 5, 10]);
+  assert.deepEqual(planFrameTimestamps({duration: 10, mode: 'count', frameCount: 3}), [0, 5, 10]);
+  assert.deepEqual(planFrameTimestamps({duration: 0, mode: 'current'}), [0]);
+
+  const chunks = [];
+  const zw = createStreamingZipWriter(c => { chunks.push(c); });
+  await zw.addEntry({name: 'frame-01.png', data: new Uint8Array([0x89, 0x50, 0x4e, 0x47])});
+  const res = await zw.finish();
+  assert.equal(res.count, 1);
+  assert.ok(res.bytes > 30);
 });

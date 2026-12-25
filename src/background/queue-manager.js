@@ -502,7 +502,7 @@ export function installQueueManager({
   installMessageRouter(buildQueueRoutes({
     getReady: () => ready, active, windowManager, discovery, headerRules, offscreen, profileBatch,
     queueStorage, historyStorage, historyFoldersStorage, settingsStorage, visitedTracker, historySync, admit, serial, pause, resume, remove, patch, schedule,
-    getSchedulingPromise: () => schedulingPromise, fetchResource, fetchText, notify
+    getSchedulingPromise: () => schedulingPromise, registerBlob, bindBlob, fetchResource, fetchText, notify
   }));
   fileSaver.installDownloadListener();
 

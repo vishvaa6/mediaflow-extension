@@ -58,6 +58,16 @@ async function ensureMuxJs() {
   const url = typeof chrome !== 'undefined' && chrome.runtime?.getURL
     ? chrome.runtime.getURL('assets/vendor/mux-mp4.min.js')
     : '../assets/vendor/mux-mp4.min.js';
+  if (typeof document !== 'undefined' && document.head) {
+    await new Promise((resolve, reject) => {
+      const s = document.createElement('script');
+      s.src = url;
+      s.onload = () => resolve();
+      s.onerror = () => reject(Error('Failed to load mux-mp4.min.js'));
+      document.head.appendChild(s);
+    });
+    if (globalThis.muxjs?.Transmuxer) return;
+  }
   await import(/* @vite-ignore */ url);
 }
 

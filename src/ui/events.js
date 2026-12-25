@@ -358,8 +358,35 @@ async function extractFramesFromActiveVideo(btn) {
   try {
     const mode = ['fps', 'current', 'interval', 'count', 'range'].includes(state.framesMode) ? state.framesMode : 'interval';
     const useRange = mode === 'range' || mode === 'fps';
+    const frameFormat = ['png', 'jpg', 'webp'].includes(state.framesFormat) ? state.framesFormat : 'png';
+    const frameBaseName = cleanFileName(state.customFilename || video.title || state.activePageTitle || 'frame', false);
     let currentPlaybackSec = 0;
     if (mode === 'current') {
+      // Fast path: capture directly from the active tab's playing <video> element in <20ms
+      // (avoids downloading/remuxing an entire HLS stream just for 1 frame; falls back if CORS-tainted).
+      if (state.activeBrowserTabId != null) {
+        const directCapture = await sendTabMessage(state.activeBrowserTabId, {
+          command: 'capture_current_video_frame',
+          format: frameFormat,
+          quality: state.imageQuality
+        }).catch(() => null);
+        if (directCapture?.ok && directCapture.dataUrl) {
+          const cleanSubdir = String(state.downloadSubdir || '').replace(/\\/g, '/').split('/').map(s => s.trim()).filter(s => s && s !== '.' && s !== '..').join('/');
+          const safeName = `${frameBaseName || 'frame'}-01.${directCapture.ext || frameFormat}`;
+          const savedPath = cleanSubdir ? `${cleanSubdir}/${safeName}` : safeName;
+          await new Promise((resolve, reject) => {
+            chrome.downloads.download({url: directCapture.dataUrl, filename: savedPath, saveAs: false, conflictAction: 'uniquify'}, id => {
+              const err = chrome.runtime?.lastError;
+              if (err || typeof id !== 'number') reject(Error(err?.message || 'Unable to save captured frame'));
+              else resolve(id);
+            });
+          });
+          state.framesProgress = {percent: 100, done: 1, total: 1, phase: 'done', taskId: ''};
+          state.framesStatus = `Saved 1 frame → Downloads/${savedPath}`;
+          showToast(state.framesStatus, 'success');
+          return;
+        }
+      }
       const meta = await refreshFramesVideoMeta();
       if (Number.isFinite(meta?.currentTime) && meta.currentTime > 0) {
         currentPlaybackSec = meta.currentTime;
@@ -375,7 +402,7 @@ async function extractFramesFromActiveVideo(btn) {
       pageUrl: video.pageUrl || state.activePageUrl || '',
       headers: mediaHeaders(video.headers, state.activePageUrl),
       title: state.customFilename || video.title || state.activePageTitle || 'video',
-      baseName: cleanFileName(state.customFilename || video.title || state.activePageTitle || 'frame', false),
+      baseName: frameBaseName,
       mode,
       intervalSec: Math.max(0.1, Number(state.framesIntervalSec) || 2),
       frameCount: Math.max(1, Math.min(300, Math.round(Number(state.framesCount) || 10))),
@@ -383,7 +410,7 @@ async function extractFramesFromActiveVideo(btn) {
       startSec: mode === 'current' ? currentPlaybackSec : (useRange ? Math.max(0, Number(state.framesStartSec) || 0) : 0),
       endSec: useRange ? Math.max(0, Number(state.framesEndSec) || 0) : 0,
       maxFrames: mode === 'fps' ? 3600 : 300,
-      format: ['png', 'jpg', 'webp'].includes(state.framesFormat) ? state.framesFormat : 'png',
+      format: frameFormat,
       quality: state.imageQuality,
       packageAsZip: state.framesZip !== false
     };

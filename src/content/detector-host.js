@@ -243,6 +243,41 @@ export function installMediaDetection() {
       }
       if (window.top === window) { respond(null); return false; }
     }
+    if (message.command === 'capture_current_video_frame') {
+      const videos = [...document.querySelectorAll('video')].filter(v => v && v.readyState >= 2 && (v.videoWidth || 0) > 0 && (v.videoHeight || 0) > 0);
+      if (videos.length) {
+        videos.sort((a, b) => {
+          const aPlay = !a.paused && !a.ended ? 1 : 0;
+          const bPlay = !b.paused && !b.ended ? 1 : 0;
+          if (aPlay !== bPlay) return bPlay - aPlay;
+          return ((b.videoWidth || 0) * (b.videoHeight || 0)) - ((a.videoWidth || 0) * (a.videoHeight || 0));
+        });
+        const v = videos[0];
+        const fmt = ['jpg', 'jpeg', 'webp'].includes(String(message.format || '').toLowerCase()) ? String(message.format).toLowerCase() : 'png';
+        const ext = fmt === 'jpeg' ? 'jpg' : fmt;
+        const mime = ext === 'jpg' ? 'image/jpeg' : ext === 'webp' ? 'image/webp' : 'image/png';
+        const q = Math.max(0.6, Math.min(1, Number(message.quality) || 0.92));
+        try {
+          const canvas = document.createElement('canvas');
+          canvas.width = v.videoWidth;
+          canvas.height = v.videoHeight;
+          const ctx = canvas.getContext('2d');
+          if (!ctx) throw Error('Canvas context unavailable');
+          if (ext === 'jpg') {
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+          }
+          ctx.drawImage(v, 0, 0, canvas.width, canvas.height);
+          const dataUrl = ext === 'png' ? canvas.toDataURL(mime) : canvas.toDataURL(mime, q);
+          respond({ok: true, dataUrl, ext, mimeType: mime, width: canvas.width, height: canvas.height, currentTime: Number(v.currentTime) || 0});
+          return false;
+        } catch (err) {
+          respond({ok: false, tainted: true, error: err?.message || 'Canvas tainted'});
+          return false;
+        }
+      }
+      if (window.top === window) { respond({ok: false, error: 'No ready video element'}); return false; }
+    }
     return false;
   });
 

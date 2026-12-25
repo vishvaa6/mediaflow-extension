@@ -187,7 +187,7 @@ export class HlsDownloader {
       const response = await withRetry(() => this.request(url), this.retryOptions());
       const parsed = parsePlaylist(new TextDecoder().decode(response.data), response.url, mainDefinitions);
       if (!parsed.variants) {
-        if (!audioUrl) return {...parsed, bandwidth, playlistUrl: response.url};
+        if (!audioUrl || this.options.videoOnly) return {...parsed, bandwidth, playlistUrl: response.url};
         if (this.options.outputFormat !== 'mp4') {
           throw Error('This HLS stream uses a separate audio track, which is not supported in Original format');
         }
@@ -208,7 +208,7 @@ export class HlsDownloader {
       if (parsed.definitions) mainDefinitions = {...mainDefinitions, ...parsed.definitions};
       const chosen = chooseVariant(parsed.variants, this.options.quality);
       if (!bandwidth) bandwidth = chosen.averageBandwidth || chosen.bandwidth || 0;
-      if (chosen.audio && parsed.audioGroups.includes(chosen.audio)) {
+      if (!this.options.videoOnly && chosen.audio && parsed.audioGroups.includes(chosen.audio)) {
         if (this.options.outputFormat !== 'mp4' || !chosen.audioUrl) {
           throw Error('This HLS stream uses a separate audio track, which is not supported');
         }

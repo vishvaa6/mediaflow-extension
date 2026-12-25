@@ -40,20 +40,33 @@ export function createOffscreenManager({idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS,
     clearIdleTimer();
   }
 
+  async function waitForOffscreenReady() {
+    if (typeof chrome.runtime?.sendMessage !== 'function') return;
+    for (let attempt = 0; attempt < 20; attempt++) {
+      try {
+        const res = await chrome.runtime.sendMessage({type: 'offscreen-idle-status'});
+        if (res?.ok) return;
+      } catch {}
+      await new Promise(resolve => setTimeout(resolve, 50 + attempt * 25));
+    }
+  }
+
   function ensureOffscreen() {
     touchActivity();
     if (!offscreenPromise) {
       offscreenPromise = withLock(async () => {
-        if (await chrome.offscreen?.hasDocument?.()) return;
-        try {
-          await chrome.offscreen.createDocument({
-            url: documentUrl,
-            reasons: ['BLOBS', 'DOM_PARSER', 'WORKERS'],
-            justification: 'Run streaming WASM/OPFS transfer workers, WebSocket raw relays, and DOM/profile parsing'
-          });
-        } catch (error) {
-          if (!/already exists|single offscreen/i.test(error?.message || '')) throw error;
+        if (!(await chrome.offscreen?.hasDocument?.())) {
+          try {
+            await chrome.offscreen.createDocument({
+              url: documentUrl,
+              reasons: ['BLOBS', 'DOM_PARSER', 'WORKERS'],
+              justification: 'Run OPFS transfer workers, video frame extraction, and DOM/profile parsing'
+            });
+          } catch (error) {
+            if (!/already exists|single offscreen/i.test(error?.message || '')) throw error;
+          }
         }
+        await waitForOffscreenReady();
       }).finally(() => { offscreenPromise = null; });
     }
     return offscreenPromise;
