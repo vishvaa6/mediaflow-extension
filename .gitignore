@@ -1,22 +1,9 @@
-# Generated project maps and local verification output
-graphify-out/
-test-results/
-dist/
-server/data/
-
-# Local dependencies, editor state and credentials
 node_modules/
-__pycache__/
+dist/
+test-results/
+graphify-out/
+*.zip
 .DS_Store
-.env
-.env.*
-.codex/
-.agents/
-.vscode/
-*.log
-/android/.gradle/
-/android/.idea/
-/android/build/
-/android/app/build/
-/android/local.properties
-/android/*.iml
+Thumbs.db
+__pycache__/
+*.pyc

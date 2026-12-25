@@ -1,20 +1,19 @@
 {
-  "name": "mediaflow-extension",
-  "version": "1.3.0",
+  "name": "mediaflow-pro-web",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
+  "description": "MediaFlow Pro MV3 Extension — modular per-site architecture with esbuild pipeline and OPFS streaming remuxer",
   "scripts": {
-    "history-server": "node server/history-server.mjs",
-    "test:media": "node --test tests/mp4-playback.test.mjs",
-    "test:offscreen": "node tests/offscreen-browser.test.cjs",
-    "test:android-resolver": "node tests/android-resolver-browser.test.cjs",
-    "test:detection-performance": "node tests/detection-performance-browser.test.cjs",
-    "test:popup-performance": "node tests/popup-performance-browser.test.cjs",
-    "test:overlay": "node tests/overlay-browser.test.cjs",
-    "test": "node --test tests/core.test.mjs tests/hls.test.mjs tests/site-compat.test.mjs tests/x.test.mjs tests/missav.test.mjs tests/social.test.mjs tests/detector-contract.test.mjs tests/reliability.test.mjs tests/queue-modules.test.mjs tests/network-sniffer.test.mjs tests/top-sites.test.mjs tests/all-70-sites-hls.test.mjs tests/history-sync.test.mjs tests/ui-upgrades.test.mjs tests/memory-lifecycle.test.mjs && node tests/background-smoke.mjs",
-    "test:browser": "node tests/browser.test.cjs && node tests/studio-theme-browser.test.cjs && node tests/profile-selection-browser.test.cjs && node tests/hls-browser.test.cjs && node tests/x-browser.test.cjs && node tests/missav-browser.test.cjs && node tests/social-browser.test.cjs && node tests/site-player-browser.test.cjs && node tests/huangdou-browser.test.cjs && node tests/offscreen-browser.test.cjs"
+    "build": "node scripts/build.mjs",
+    "build:watch": "node scripts/build.mjs --watch",
+    "package": "node scripts/build.mjs && python scripts/package_release.py",
+    "test": "node --test tests/*.test.mjs",
+    "test:sites": "node --test tests/site-registry.test.mjs",
+    "test:pipeline": "node --test tests/hls-pipeline.test.mjs",
+    "test:build": "node --test tests/build-verify.test.mjs"
   },
   "devDependencies": {
-    "ui-skills": "0.2.4"
+    "esbuild": "^0.25.0"
   }
 }
