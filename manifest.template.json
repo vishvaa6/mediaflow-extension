@@ -1,0 +1,67 @@
+{
+  "manifest_version": 3,
+  "default_locale": "en",
+  "name": "__MSG_extensionName__",
+  "version": "2.0.0",
+  "description": "__MSG_extensionDescription__",
+  "permissions": [
+    "storage",
+    "unlimitedStorage",
+    "downloads",
+    "offscreen",
+    "declarativeNetRequest",
+    "activeTab",
+    "scripting",
+    "tabs",
+    "alarms",
+    "webRequest",
+    "history",
+    "sidePanel"
+  ],
+  "side_panel": {
+    "default_path": "ui/index.html?surface=sidepanel"
+  },
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background/index.js",
+    "type": "module"
+  },
+  "action": {
+    "default_title": "Open MediaFlow Pro",
+    "default_icon": "icon-34.png"
+  },
+  "icons": {
+    "34": "icon-34.png",
+    "128": "icon-128.png"
+  },
+  "content_scripts": [
+    {
+      "run_at": "document_idle",
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["content/overlay-host.js"]
+    },
+    {
+      "run_at": "document_start",
+      "matches": ["http://*/*", "https://*/*"],
+      "all_frames": true,
+      "css": ["assets/css/player-download.css"],
+      "js": ["content/bootstrap.js"]
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "ui/overlay.html",
+        "assets/css/fonts.css",
+        "assets/css/studio-theme.css",
+        "assets/icons/*.svg",
+        "assets/fonts/*",
+        "icon-128.png",
+        "icon-34.png"
+      ],
+      "matches": ["*://*/*"]
+    }
+  ]
+}
