@@ -1,3 +1,12 @@
+# MediaFlow Pro v2.0.0
+
+- **Modular v2.0 architecture (`src/`)**: Reorganized the extension into isolated `SiteAdapter` modules (`src/sites/`), shared `src/core/`, `src/background/`, `src/offscreen/`, `src/content/`, and `src/ui/` layers.
+- **New `esbuild` build & packaging pipeline**: Added `manifest.template.json`, `scripts/build.mjs` (emitting `dist/extension/` and pure-ESM `dist/android/resolver-bundle.js`), and `scripts/package_release.py` (`SHA256SUMS.txt` + release ZIP).
+- **Zero `web_accessible_resources` JS exposure**: Bundled content scripts and `MAIN`-world hooks as self-contained IIFEs with CSP-safe `chrome.scripting.executeScript({ world: 'MAIN' })` probes.
+- **OPFS streaming & frame extraction fixes**: Offscreen ready handshake, `mux.js` preload, `videoOnly` HLS skipping for frame extraction, EOF seek safety, instant current-frame capture, and task-scoped DNR header cleanup.
+- **Settings, sync & UI improvements**: Settings guard fix, Firebase sync routing fix, format grouping, and frame extraction queue progress tracking.
+- **Updated README**: Streamlined documentation covering supported social media apps, features, installation, build instructions, permissions, and architecture.
+
 # MediaFlow v1.3.1
 
 - Added 91porn watch-page player detection and download controls, with signed URL preservation and preview filtering.
